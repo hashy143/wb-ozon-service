@@ -76,15 +76,33 @@ class ProjectTests(unittest.TestCase):
     def test_streamlit_demo_cases(self):
         app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
         self.assertFalse(app.exception)
-        self.assertIn("438", app.tabs[1].label)
+        self.assertEqual(app.radio(key="view").value, "Обзор")
+        self.assertEqual(len(app.metric), 4)
+        next(button for button in app.button if button.label == "Все аномалии").click().run()
+        self.assertEqual(app.radio(key="view").value, "Аномалии")
+        self.assertIn("438", app.subheader[0].value)
         for case, rule in zip(DEMO_CASES, (
             "Падение заказов", "Индекс цен выше коридора", "Высокая доля возвратов", "Нулевой остаток",
         )):
             app.selectbox(key="demo").select(case).run()
             self.assertFalse(app.exception)
-            self.assertIn(rule, app.dataframe[1].value["Аномалия"].tolist())
+            self.assertIn(rule, app.dataframe[0].value["Аномалия"].tolist())
         next(button for button in app.button if button.label == "Сбросить фильтры").click().run()
         self.assertIsNone(app.selectbox(key="demo").value)
+
+    def test_search_filters_platform_and_exports_remain_available(self):
+        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
+        app.radio(key="marketplace").set_value("Ozon").run()
+        app.text_input(key="search").set_value("sku-102").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.dataframe[0].value["SKU"].tolist(), ["SKU-102"])
+        self.assertEqual(app.dataframe[0].value["Площадка"].tolist(), ["Ozon"])
+        app.radio(key="view").set_value("Отчёты").run()
+        self.assertEqual(len(app.get("download_button")), 3)
+        self.assertEqual(len(app.dataframe[0].value), 30)
+        app.text_input(key="search").set_value("несуществующий товар").run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.info)
 
     def test_missing_local_files_leave_upload_available(self):
         with patch("streamlit_app.read_sources", side_effect=ValueError("Выгрузки отсутствуют")):
