@@ -1,5 +1,3 @@
-"""Дневные показатели продаж и цен для Wildberries и Ozon."""
-
 import argparse
 import csv
 import math
@@ -146,7 +144,7 @@ def analyze_sales(
 
 
 def _parse_args():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description="Дневные показатели продаж и цен для Wildberries и Ozon.")
     parser.add_argument("input_csv", type=Path, nargs="?", help="Готовая общая таблица CSV")
     parser.add_argument("--input-dir", type=Path, help="Папка с тремя исходными файлами. По умолчанию Downloads")
     parser.add_argument("--wb", type=Path, help="Путь к исходной выгрузке WB")

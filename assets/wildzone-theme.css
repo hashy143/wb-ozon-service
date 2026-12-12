@@ -284,6 +284,19 @@
   border-top: 1px solid var(--line);
 }
 
+.st-key-product_detail {
+  gap: 10px;
+  padding: clamp(14px, 1.8vw, 22px);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--control-radius);
+}
+
+.st-key-product_detail h3 {
+  padding-block: 0;
+  color: var(--ink);
+}
+
 .st-key-products_wb label {
   color: var(--wild-purple);
 }

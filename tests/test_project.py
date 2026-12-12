@@ -10,7 +10,7 @@ from streamlit.testing.v1 import AppTest
 
 from analyst_2 import average_weekly_buyouts, calculate_metrics
 from filter import ROOT, marketplace_csv, normalize_sources, read_sources
-from streamlit_app import DEMO_CASES, calculate_dashboard, display_frame, excel_report, summarize
+from streamlit_app import DEMO_CASES, calculate_dashboard, display_frame, excel_report, product_report, summarize
 
 
 class ProjectTests(unittest.TestCase):
@@ -73,6 +73,25 @@ class ProjectTests(unittest.TestCase):
         record = next(csv.DictReader(StringIO(csv_export)))
         self.assertEqual(record["product_name"], "' =1+1")
 
+    def test_product_report_shows_latest_stock_and_requires_complete_weeks(self):
+        wb = self.daily[self.daily["marketplace"].eq("WB")]
+        alerts = self.alerts[self.alerts["marketplace"].eq("WB")]
+        report = product_report(wb, alerts, "SKU-104", date(2026, 12, 9))
+        stock = report.iloc[0]
+        self.assertEqual(stock.stock, 0)
+        self.assertIn("На 09.12 остаток нулевой.", stock.conclusion)
+        self.assertIn("26 и 139", stock.orders_trend)
+        self.assertNotIn("..", stock.conclusion)
+        short = product_report(wb[wb["date"] >= "2026-12-05"], alerts[alerts["date"] >= "2026-12-05"],
+                               "SKU-104", date(2026, 12, 9))
+        self.assertIn("14 дней без пропусков", short.iloc[0].orders_trend)
+        workbook = load_workbook(BytesIO(excel_report(
+            display_frame(summarize(wb, True)), display_frame(wb),
+            display_frame(alerts), display_frame(report),
+        )), read_only=True)
+        self.assertIn("Карточка товара", workbook.sheetnames)
+        self.assertIn("Вывод", [cell.value for cell in workbook["Карточка товара"][1]])
+
     def test_streamlit_demo_cases(self):
         app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=20).run()
         self.assertFalse(app.exception)
@@ -97,12 +116,24 @@ class ProjectTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(app.dataframe[0].value["SKU"].tolist(), ["SKU-102"])
         self.assertEqual(app.dataframe[0].value["Площадка"].tolist(), ["Ozon"])
+        self.assertIn("Карточка товара", [heading.value for heading in app.subheader])
+        self.assertIn("Индекс цен выше коридора", " ".join(block.value for block in app.markdown))
         app.radio(key="view").set_value("Отчёты").run()
         self.assertEqual(len(app.get("download_button")), 3)
         self.assertEqual(len(app.dataframe[0].value), 30)
         app.text_input(key="search").set_value("несуществующий товар").run()
         self.assertFalse(app.exception)
         self.assertTrue(app.info)
+
+    def test_product_picker_changes_the_focused_product(self):
+        app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=20).run()
+        app.multiselect(key="skus_wb").set_value(["SKU-104", "SKU-106"]).run()
+        picker = app.selectbox(key="detail_sku_widget")
+        self.assertEqual(picker.value, "SKU-104")
+        picker.select("SKU-106").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.dataframe[0].value["SKU"].tolist(), ["SKU-106"])
+        self.assertIn("Высокая доля возвратов", " ".join(block.value for block in app.markdown))
 
     def test_missing_local_files_leave_upload_available(self):
         with patch("filter.read_sources", side_effect=ValueError("Выгрузки отсутствуют")):

@@ -1,5 +1,3 @@
-"""Дневные показатели выкупов, возвратов и остатков для WB и Ozon."""
-
 import argparse
 import csv
 from collections import defaultdict
@@ -21,7 +19,6 @@ def inventory_thresholds(thresholds):
 
 
 def average_weekly_buyouts(daily_sales, day):
-    # Отчётный день входит в окно. Для пропущенного дня среднее не считаем.
     week = [day - timedelta(days=offset) for offset in range(7)]
     if not all(date_in_week in daily_sales for date_in_week in week):
         return None
@@ -29,7 +26,6 @@ def average_weekly_buyouts(daily_sales, day):
 
 
 def calculate_metrics(rows, thresholds):
-    """Рассчитать метрики по строкам из общего загрузчика."""
     max_return_rate, min_stock_days = inventory_thresholds(thresholds)
     sales = defaultdict(dict)
     for row in rows:
@@ -83,7 +79,7 @@ def calculate_metrics(rows, thresholds):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Дневные показатели выкупов, возвратов и остатков для WB и Ozon.")
     parser.add_argument("--data-dir", type=Path, default=Path("task"), help="Папка с CSV и JSON")
     parser.add_argument("--output", type=Path, default=Path("analyst_2_metrics.csv"), help="Путь к отчёту")
     args = parser.parse_args()

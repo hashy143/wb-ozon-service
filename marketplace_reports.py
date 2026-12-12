@@ -1,5 +1,3 @@
-"""Чтение выгрузок и приведение их к общей схеме."""
-
 import csv
 import json
 import math
@@ -122,12 +120,6 @@ def _read_marketplace(
 def load_marketplace_reports(
     wb_csv: TextIO, ozon_csv: TextIO, catalog_json: TextIO,
 ) -> tuple[list[dict], dict]:
-    """Возвращает общие строки и словарь default_thresholds из JSON.
-
-    Откройте исходные файлы с кодировкой utf-8-sig. В выгрузке Ozon
-    delivered_cnt соответствует выкупам. Возвраты и остатки передаются
-    в общей таблице для расчётов второго аналитика.
-    """
     return normalize_reports(wb_csv, ozon_csv, json.load(catalog_json))
 
 

@@ -1,7 +1,5 @@
-"""Локальный дашборд продаж и остатков WB и Ozon."""
-
 import csv
-from datetime import date
+from datetime import date, timedelta
 from html import escape
 from io import BytesIO
 from math import isfinite
@@ -9,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from openpyxl.styles import Alignment
 
 from analyst1 import KEY_FIELDS, Thresholds, analyze_sales
 from analyst_2 import calculate_metrics
@@ -54,6 +53,8 @@ LABELS = {
     "avg_daily_buyouts_7d": "Выкупы за 7 дней, шт./день",
     "rule": "Аномалия", "value": "Значение", "threshold": "Порог",
     "reference_value": "База сравнения", "severity": "Критичность",
+    "stock_date": "Дата остатка", "alert_count": "Срабатывания",
+    "orders_trend": "Динамика заказов", "conclusion": "Вывод",
 }
 
 
@@ -194,22 +195,27 @@ def render_header():
 
 
 @st.cache_data(show_spinner=False, max_entries=16)
-def excel_report(summary, daily, anomalies):
+def excel_report(summary, daily, anomalies, product=None):
     output = BytesIO()
+    sheets = [("Сводка", summary), ("Данные по дням", daily), ("Аномалии", anomalies)]
+    if product is not None:
+        sheets.append(("Карточка товара", product))
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        for name, table in (
-            ("Сводка", summary), ("Данные по дням", daily), ("Аномалии", anomalies),
-        ):
-            if "Дата" in table:
-                table = table.assign(Дата=pd.to_datetime(table["Дата"]).dt.date)
+        for name, table in sheets:
+            dates = {"Дата", "Дата остатка"}.intersection(table.columns)
+            table = table.assign(**{field: pd.to_datetime(table[field]).dt.date for field in dates})
             table.to_excel(writer, sheet_name=name, index=False)
             sheet = writer.sheets[name]
             sheet.freeze_panes = "C2"
             sheet.auto_filter.ref = sheet.dimensions
             for column in sheet.columns:
                 width = max(len(str(cell.value or "")) for cell in column)
-                sheet.column_dimensions[column[0].column_letter].width = min(max(width + 2, 12), 44)
+                wrapped = column[0].value in (LABELS["orders_trend"], LABELS["conclusion"])
+                maximum = 65 if wrapped else 44
+                sheet.column_dimensions[column[0].column_letter].width = min(max(width + 2, 12), maximum)
                 for cell in column:
+                    if wrapped:
+                        cell.alignment = Alignment(wrap_text=True, vertical="top")
                     if cell.data_type == "f":
                         cell.data_type = "s"
                     elif isinstance(cell.value, float):
@@ -221,6 +227,92 @@ def format_metric(value, digits, unit=""):
     if pd.isna(value):
         return "—"
     return f"{value:,.{digits}f}".replace(",", " ").replace(".", ",") + unit
+
+
+def orders_trend(rows, period_end):
+    orders = rows.set_index("date")["orders"]
+    dates = [(period_end - timedelta(days=offset)).isoformat() for offset in range(14)]
+    window = orders.reindex(dates)
+    if window.isna().any():
+        return "Для сравнения нужны 14 дней без пропусков."
+    current = int(window.iloc[:7].sum())
+    previous = int(window.iloc[7:].sum())
+    change = f"Заказы за последние и предыдущие 7 дней — {current} и {previous}"
+    if previous:
+        percent = (current - previous) / previous * 100
+        if percent:
+            label = "рост" if percent > 0 else "снижение"
+            change += f", {label} на {format_metric(abs(percent), 1, '%')}"
+    return change + "."
+
+
+def product_conclusion(stock, alerts):
+    last_alerts = alerts.sort_values("date", ascending=False).drop_duplicates("rule").set_index("rule")
+    findings = []
+    stock_day = date.fromisoformat(stock.date).strftime("%d.%m")
+    if stock.stock == 0:
+        findings.append(f"На {stock_day} остаток нулевой.")
+    elif "low_stock" in last_alerts.index and last_alerts.loc["low_stock", "date"] == stock.date:
+        findings.append(f"На {stock_day} запас ниже порога — {format_metric(stock.stock_days, 1, ' дн.')}")
+
+    for rule in ("high_return_rate", "orders_drop", "price_index_high", "price_index_low",
+                 "out_of_stock", "low_stock"):
+        if rule not in last_alerts.index:
+            continue
+        alert = last_alerts.loc[rule]
+        if rule in ("out_of_stock", "low_stock") and alert.date == stock.date:
+            continue
+        day = date.fromisoformat(alert.date).strftime("%d.%m")
+        if rule in ("high_return_rate", "orders_drop"):
+            value = format_metric(alert.value, 1, "%")
+        elif rule == "low_stock":
+            value = format_metric(alert.value, 1, " дн")
+        elif rule == "out_of_stock":
+            value = "0 шт."
+        else:
+            value = format_metric(alert.value, 2)
+        findings.append(f"{RULES[rule]} {day} — {value}.")
+    return " ".join(findings) if findings else "За выбранный период срабатываний по заданным порогам нет."
+
+
+def product_report(daily, alerts, sku, period_end):
+    rows = daily[daily["sku"].eq(sku)]
+    sku_alerts = alerts[alerts["sku"].eq(sku)]
+    findings = []
+    for marketplace, market_rows in rows.groupby("marketplace", sort=False):
+        stock = market_rows.sort_values("date").iloc[-1]
+        market_alerts = sku_alerts[sku_alerts["marketplace"].eq(marketplace)]
+        findings.append({
+            "marketplace": marketplace, "article": stock.article, "stock_date": stock.date,
+            "alert_count": len(market_alerts), "orders_trend": orders_trend(market_rows, period_end),
+            "conclusion": product_conclusion(stock, market_alerts),
+        })
+    return summarize(rows, per_marketplace=True).merge(pd.DataFrame(findings), on="marketplace")
+
+
+def selected_product_report(daily, alerts, period_end, show_picker=False):
+    options = sorted(daily["sku"].unique())
+    saved = st.session_state.get("detail_sku")
+    sku = saved if saved in options else options[0]
+    if show_picker and len(options) > 1:
+        sku = st.selectbox("Товар для разбора", options, index=options.index(sku), key="detail_sku_widget",
+                           on_change=save_view_setting, args=("detail_sku", "detail_sku_widget"))
+    return product_report(daily, alerts, sku, period_end)
+
+
+def render_product_card(daily, alerts, period_end):
+    with st.container(key="product_detail"):
+        st.subheader("Карточка товара")
+        report = selected_product_report(daily, alerts, period_end, show_picker=True)
+        st.markdown(f"**{report.iloc[0]['sku']}** · {report.iloc[0]['product_name']}")
+        table = report[["sku", "marketplace", "article", "orders", "revenue_rub",
+                        "return_rate_pct", "stock", "stock_days", "stock_date", "alert_count"]]
+        show_table(display_frame(table))
+        st.markdown("**Вывод по площадкам**")
+        for row in report.itertuples(index=False):
+            st.markdown(f"**{PLATFORMS[row.marketplace]}** · {row.conclusion}")
+            st.caption(row.orders_trend)
+        return display_frame(report)
 
 
 def render_kpis(daily):
@@ -474,19 +566,22 @@ def filter_alerts(alerts):
     return alerts
 
 
-def show_export(target, summary, daily, alerts, label, key):
+def show_export(target, summary, daily, alerts, label, key, product=None):
     target.download_button(
-        label, data=excel_report(summary, daily, alerts), key=key,
+        label, data=excel_report(summary, daily, alerts, product), key=key,
         file_name="WildZon(e)_report.xlsx", on_click="ignore", use_container_width=True,
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
 
-def render_dashboard(page, export_slot, rows, daily, alerts, thresholds):
+def render_dashboard(page, export_slot, rows, daily, alerts, thresholds, period_end, product_selected=False):
     daily_display, alerts_display = display_frame(daily), display_frame(alerts)
+    product = None
 
     if page == "Обзор":
         render_kpis(daily)
+        if product_selected:
+            product = render_product_card(daily, alerts, period_end)
         with st.container(key="overview_charts"):
             trend, attention = st.columns([2.75, 1], gap="medium")
             with trend.container(key="trend_panel"):
@@ -507,6 +602,8 @@ def render_dashboard(page, export_slot, rows, daily, alerts, thresholds):
                                  "Прибыль на выкуп, ₽", "Запас, дней"))
     else:
         summary = display_frame(summarize(daily, st.session_state.get("by_platform", True)))
+        if product_selected:
+            product = display_frame(selected_product_report(daily, alerts, period_end))
 
     if page == "Аномалии":
         st.subheader(f"Аномалии · {len(alerts)}")
@@ -530,11 +627,11 @@ def render_dashboard(page, export_slot, rows, daily, alerts, thresholds):
     else:
         visible_alerts = filter_alerts(alerts_display)
 
-    show_export(export_slot, summary, daily_display, visible_alerts, "Экспорт", "masthead_export")
+    show_export(export_slot, summary, daily_display, visible_alerts, "Экспорт", "masthead_export", product)
     if page == "Отчёты":
         st.subheader("Данные по дням")
         excel_col, csv_col = st.columns(2, vertical_alignment="center")
-        show_export(excel_col, summary, daily_display, visible_alerts, "Скачать Excel", "report_export")
+        show_export(excel_col, summary, daily_display, visible_alerts, "Скачать Excel", "report_export", product)
         keys = set(daily[KEYS].itertuples(index=False, name=None))
         visible_sources = (row for row in rows if tuple(row[key] for key in KEYS) in keys)
         csv_col.download_button(
@@ -594,7 +691,8 @@ def main():
         st.info("За этот период по выбранным товарам данных нет.")
         return
 
-    render_dashboard(page, export_slot, rows, daily, alerts, thresholds)
+    render_dashboard(page, export_slot, rows, daily, alerts, thresholds, end,
+                     product_selected=products is not None)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,3 @@
-"""Подготовка общей таблицы WB и Ozon для дашборда и выгрузки CSV."""
-
 import argparse
 import csv
 import json
@@ -66,7 +64,7 @@ def marketplace_csv(rows):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Подготовка общей таблицы WB и Ozon для дашборда и выгрузки CSV.")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "task")
     parser.add_argument("--output", type=Path, default=Path("marketplace_result.csv"))
     args = parser.parse_args()
