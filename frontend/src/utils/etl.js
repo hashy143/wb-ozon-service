@@ -7,24 +7,65 @@
  * Простой надёжный парсер CSV с поддержкой BOM и разделителей (';' или ',')
  */
 export function parseCsv(text, delimiter = ',') {
-  const cleanText = text.replace(/^\uFEFF/, '').trim();
-  if (!cleanText) return [];
+  const csv = text.replace(/^\uFEFF/, '');
+  const records = [];
+  let record = [];
+  let field = '';
+  let quoted = false;
+  let closedQuote = false;
 
-  const lines = cleanText.split(/\r?\n/).filter((line) => line.trim() !== '');
-  if (lines.length < 2) return [];
-
-  const headers = lines[0].split(delimiter).map((h) => h.trim().replace(/^"|"$/g, ''));
-  const rows = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const values = lines[i].split(delimiter).map((v) => v.replace(/^"|"$/g, ''));
-    const row = {};
-    headers.forEach((header, idx) => {
-      row[header] = values[idx] !== undefined ? values[idx] : '';
-    });
-    rows.push(row);
+  function finishField() {
+    record.push(field);
+    field = '';
+    closedQuote = false;
   }
-  return rows;
+
+  function finishRecord() {
+    finishField();
+    if (record.length > 1 || record[0].trim()) records.push(record);
+    record = [];
+  }
+
+  for (let index = 0; index < csv.length; index += 1) {
+    const char = csv[index];
+    if (quoted) {
+      if (char === '"' && csv[index + 1] === '"') {
+        field += '"';
+        index += 1;
+      } else if (char === '"') {
+        quoted = false;
+        closedQuote = true;
+      } else {
+        field += char;
+      }
+    } else if (char === delimiter) {
+      finishField();
+    } else if (char === '\r' || char === '\n') {
+      finishRecord();
+      if (char === '\r' && csv[index + 1] === '\n') index += 1;
+    } else if (char === '"' && !field && !closedQuote) {
+      quoted = true;
+    } else if (closedQuote) {
+      throw new Error('В CSV есть символы после закрывающей кавычки.');
+    } else {
+      field += char;
+    }
+  }
+
+  if (quoted) throw new Error('В CSV есть незакрытая кавычка.');
+  finishRecord();
+  const [header, ...body] = records;
+  if (!header) return [];
+  const columns = header.map((name) => name.trim());
+  if (new Set(columns).size !== columns.length) {
+    throw new Error('В CSV есть повторяющиеся названия столбцов.');
+  }
+  return body.map((values, index) => {
+    if (values.length !== columns.length) {
+      throw new Error(`Запись CSV №${index + 2}: неверное количество полей.`);
+    }
+    return Object.fromEntries(columns.map((column, i) => [column, values[i]]));
+  });
 }
 
 /**
@@ -44,6 +85,15 @@ function normalizeWbDate(rawDate) {
 function toNum(val) {
   const n = Number(String(val ?? '0').replace(',', '.').trim());
   return Number.isFinite(n) ? n : 0;
+}
+
+function requiredNumber(value, column) {
+  const raw = String(value ?? '').replace(',', '.').trim();
+  const number = Number(raw);
+  if (!raw || !Number.isFinite(number)) {
+    throw new Error(`Некорректное число в столбце «${column}»: ${value ?? 'пусто'}.`);
+  }
+  return number;
 }
 
 const WB = {
@@ -66,41 +116,69 @@ const OZON = {
 };
 
 function normalizeRow(row, columns, product, article) {
-  const sellerPrice = toNum(row[columns.sellerPrice]);
-  const buyouts = toNum(row[columns.buyouts]);
+  const day = columns.parseDate(row[columns.date]);
+  const timestamp = Date.parse(day);
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== day) {
+    throw new Error(`${columns.marketplace}: неверная дата ${row[columns.date]}.`);
+  }
+  const sellerPrice = requiredNumber(row[columns.sellerPrice], columns.sellerPrice);
+  const counts = {};
+  for (const field of ['orders', 'buyouts', 'returns', 'stock']) {
+    const column = columns[field];
+    const count = requiredNumber(row[column], column);
+    if (!Number.isInteger(count) || count < 0) {
+      throw new Error(`В столбце «${column}» нужно целое неотрицательное число.`);
+    }
+    counts[field] = count;
+  }
+  const { buyouts } = counts;
   const revenue = buyouts * sellerPrice;
-  const commission = toNum(row[columns.commission]);
+  const commission = requiredNumber(row[columns.commission], columns.commission);
+  const costPrice = requiredNumber(product.cost_price, 'cost_price');
+  const competitorValue = row[columns.competitorPrice]?.trim();
+  const competitorPrice = competitorValue && competitorValue.toLowerCase() !== 'nan'
+    ? requiredNumber(competitorValue, columns.competitorPrice)
+    : null;
+  if (sellerPrice < 0 || costPrice < 0 || competitorPrice < 0) {
+    throw new Error(`Отрицательная цена или себестоимость у ${product.sku}.`);
+  }
 
   let commissionRub = commission;
   let commissionPct = revenue > 0 ? Number((commission / revenue * 100).toFixed(1)) : 0;
   if (columns === WB) {
-    commissionRub = Number((revenue * (commission / 100)).toFixed(2));
+    commissionRub = revenue * commission / 100;
     commissionPct = commission;
   }
 
   return {
-    date: columns.parseDate(row[columns.date]),
+    date: day,
     marketplace: columns.marketplace,
     sku: product.sku,
     article,
     title: product.title || String(row[columns.title] || '').trim(),
     category: product.category || 'Без категории',
-    costPrice: toNum(product.cost_price),
+    costPrice,
     basePrice: toNum(product.base_price),
     sellerPrice,
-    competitorPrice: toNum(row[columns.competitorPrice]),
-    orders: toNum(row[columns.orders]),
-    buyouts,
-    returns: toNum(row[columns.returns]),
-    stock: toNum(row[columns.stock]),
+    competitorPrice,
+    ...counts,
     commissionRub,
     commissionPct,
-    logisticsRub: toNum(row[columns.logistics]),
+    logisticsRub: requiredNumber(row[columns.logistics], columns.logistics),
   };
 }
 
 export function runEtlPipeline(wbCsvText, ozonCsvText, catalog) {
-  const products = catalog?.products || [];
+  const products = catalog?.products;
+  if (!Array.isArray(products) || !products.length) {
+    throw new Error('В справочнике нет товаров.');
+  }
+  const skuSet = new Set();
+  for (const product of products) {
+    const sku = product.sku?.trim();
+    if (!sku || skuSet.has(sku)) throw new Error(`Пустой или повторяющийся SKU: ${sku}.`);
+    skuSet.add(sku);
+  }
   const unifiedRows = [];
   const unmatchedArticles = new Set();
   const wbRows = parseCsv(wbCsvText, WB.delimiter);
@@ -108,12 +186,17 @@ export function runEtlPipeline(wbCsvText, ozonCsvText, catalog) {
   let trimmedSpacesCount = 0;
 
   for (const [columns, rows] of [[WB, wbRows], [OZON, ozonRows]]) {
-    const productsByArticle = new Map(
-      products.map((product) => [product[columns.catalogId].trim(), product]),
-    );
+    const productsByArticle = new Map();
+    for (const product of products) {
+      const article = product[columns.catalogId]?.replace(/\s/g, '');
+      if (!article || productsByArticle.has(article)) {
+        throw new Error(`Пустой или повторяющийся артикул ${columns.marketplace}: ${article}.`);
+      }
+      productsByArticle.set(article, product);
+    }
     for (const row of rows) {
       const rawArticle = String(row[columns.article] || '');
-      const article = rawArticle.trim();
+      const article = rawArticle.replace(/\s/g, '');
       if (article !== rawArticle) trimmedSpacesCount += 1;
 
       const product = productsByArticle.get(article);
@@ -126,6 +209,8 @@ export function runEtlPipeline(wbCsvText, ozonCsvText, catalog) {
   }
 
   const totalInputRows = wbRows.length + ozonRows.length;
+  if (!totalInputRows) throw new Error('В выгрузках нет строк.');
+  if (!unifiedRows.length) throw new Error('Артикулы выгрузок отсутствуют в справочнике.');
   const lostRows = totalInputRows - unifiedRows.length;
   const etlReport = {
     wbRowsCount: wbRows.length,

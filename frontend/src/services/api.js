@@ -18,15 +18,15 @@ function buildLocalDataset({ wbCsv, ozonCsv, catalog }) {
   return { catalog, rows: enrichDailyMetrics(unifiedRows), etlReport };
 }
 
-export function loadInitialDataset({ wbCsv, ozonCsv, catalog }) {
+export async function loadInitialDataset({ wbCsv, ozonCsv, catalog }) {
   if (clientOnly) {
-    return Promise.resolve(buildLocalDataset({ wbCsv, ozonCsv, catalog }));
+    return buildLocalDataset({ wbCsv, ozonCsv, catalog });
   }
   return requestDataset();
 }
 
-export function processDataset(input) {
-  if (clientOnly) return Promise.resolve(buildLocalDataset(input));
+export async function processDataset(input) {
+  if (clientOnly) return buildLocalDataset(input);
   return requestDataset({
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -1,6 +1,7 @@
 """Локальный прототип дашборда Wildberries и Ozon."""
 
 import argparse
+import csv
 import json
 from collections import Counter
 from functools import partial
@@ -24,9 +25,6 @@ def row_key(row):
 
 def build_dataset(wb_csv, ozon_csv, catalog):
     rows, thresholds = normalize_reports(StringIO(wb_csv), StringIO(ozon_csv), catalog)
-    if not rows:
-        raise ValueError("В выгрузках нет строк с данными")
-
     sales, _ = analyze_sales(
         rows, Thresholds.from_catalog_defaults(thresholds), include_order_baseline=True,
     )
@@ -119,7 +117,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             catalog = json.loads(catalog_path.read_text(encoding="utf-8-sig"))
             dataset = build_dataset(sources["wbCsv"], sources["ozonCsv"], catalog)
             self.send_json({**dataset, "rawSources": sources})
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, csv.Error) as error:
             self.send_json({"error": str(error)}, status=422)
 
     def do_POST(self):
@@ -137,7 +135,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 return
             data = json.loads(self.rfile.read(size))
             self.send_json(build_dataset(data["wbCsv"], data["ozonCsv"], data["catalog"]))
-        except (ValueError, KeyError, TypeError) as error:
+        except (ValueError, KeyError, TypeError, csv.Error) as error:
             self.send_json({"error": str(error)}, status=422)
 
 

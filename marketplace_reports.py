@@ -13,6 +13,8 @@ NUMERIC_FIELDS = (
     "commission_rub", "logistics_rub", "cost_price",
 )
 REPORT_PATTERNS = ("wb_sales_export*.csv", "ozon_sales_export*.csv", "catalog_and_thresholds*.json")
+REPORT_KEY_FIELDS = ("date", "marketplace", "sku")
+COUNT_FIELDS = ("ordered_qty", "bought_qty", "returned_qty", "stock_qty")
 WB_COLUMNS = {
     "date": "Дата",
     "source_sku": "Артикул_WB",
@@ -46,16 +48,15 @@ def find_reports(folder: Path) -> tuple[Path, ...]:
         if not matches:
             raise ValueError(f"В папке {folder} нет файла {pattern}")
         if len(matches) > 1:
-            raise ValueError(
-                f"В папке {folder} несколько файлов {pattern}. "
-                "Укажи нужные файлы через --wb, --ozon и --catalog."
-            )
+            raise ValueError(f"В папке {folder} несколько файлов {pattern}. Оставьте одну выгрузку.")
         reports.append(matches[0])
     return tuple(reports)
 
 
 def read_number(row: Mapping, field: str):
     raw = row[field]
+    if isinstance(raw, bool):
+        raise ValueError(f"{field} must be a number")
     is_competitor_price = field == "competitor_price"
     if is_competitor_price and raw in (None, ""):
         return None
@@ -64,7 +65,7 @@ def read_number(row: Mapping, field: str):
         return None
     if not math.isfinite(value):
         raise ValueError(f"{field} must be finite")
-    if field in ("ordered_qty", "bought_qty"):
+    if field in COUNT_FIELDS:
         if value < 0 or not value.is_integer():
             raise ValueError(f"{field} must be a nonnegative integer")
         return int(value)
@@ -78,8 +79,11 @@ def _read_marketplace(
 ) -> list[dict]:
     is_wb = marketplace == "WB"
     columns = WB_COLUMNS if is_wb else OZON_COLUMNS
-    reader = csv.DictReader(source, delimiter=";" if is_wb else ",")
-    missing = set(columns.values()).difference(reader.fieldnames or [])
+    reader = csv.DictReader(source, delimiter=";" if is_wb else ",", strict=True)
+    headers = reader.fieldnames or []
+    if len(set(headers)) != len(headers):
+        raise ValueError(f"{marketplace}: duplicate CSV column names")
+    missing = set(columns.values()).difference(headers)
     if missing:
         raise ValueError(f"{marketplace}: missing CSV columns: {', '.join(sorted(missing))}")
 
@@ -107,8 +111,8 @@ def _read_marketplace(
                 row["commission_rub"] = revenue * row["commission_rub"] / 100
                 if not math.isfinite(row["commission_rub"]):
                     raise ValueError("commission_rub must be finite")
-            row["returned_qty"] = int(row["returned_qty"])
-            row["stock_qty"] = int(row["stock_qty"])
+            for field in ("returned_qty", "stock_qty"):
+                row[field] = read_number(row, field)
             rows.append(row)
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"{marketplace} CSV line {reader.line_num}: {error}") from error
@@ -131,6 +135,14 @@ def normalize_reports(
     wb_csv: TextIO, ozon_csv: TextIO, catalog: Mapping,
 ) -> tuple[list[dict], dict]:
     products = catalog["products"]
+    if not isinstance(products, list) or not products:
+        raise ValueError("Справочник должен содержать список товаров.")
+    skus = set()
+    for product in products:
+        sku = product["sku"]
+        if not isinstance(sku, str) or not sku.strip() or sku.strip() in skus:
+            raise ValueError(f"Пустой или повторяющийся SKU в справочнике: {sku!r}")
+        skus.add(sku.strip())
     defaults = catalog["default_thresholds"]
     rows = []
     for stream, marketplace, id_field in (
@@ -138,11 +150,22 @@ def normalize_reports(
     ):
         by_id = {}
         for product in products:
-            source_id = "".join(product[id_field].split())
+            raw_id = product[id_field]
+            if not isinstance(raw_id, str):
+                raise ValueError(f"Артикул {id_field} должен быть строкой: {raw_id!r}")
+            source_id = "".join(raw_id.split())
             if not source_id or source_id in by_id:
                 raise ValueError(f"Invalid or duplicate catalog {id_field}: {source_id!r}")
             by_id[source_id] = product
         rows.extend(_read_marketplace(stream, marketplace, by_id))
+    if not rows:
+        raise ValueError("В исходных выгрузках нет строк.")
+    seen = set()
+    for row in rows:
+        key = tuple(row[field] for field in REPORT_KEY_FIELDS)
+        if key in seen:
+            raise ValueError(f"Повторяющаяся запись за {key[0]}: {key[1]} {key[2]}")
+        seen.add(key)
     return rows, defaults
 
 

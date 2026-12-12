@@ -4,90 +4,57 @@ function averageKnown(values, decimals) {
   return Number((known.reduce((sum, value) => sum + value, 0) / known.length).toFixed(decimals));
 }
 
-/**
- * Модуль расчёта 5 ключевых метрик юнит-экономики и детекции аномалий.
- * Формулы строго соответствуют ТЗ кейса.
- */
+const DAY_MS = 86_400_000;
 
-/**
- * Обогащение ежедневных строк расчётными метриками (включая скользящее среднее за 7 дней).
- */
+function averageForWeek(byDay, day, field, offset) {
+  let total = 0;
+  for (let i = offset; i < offset + 7; i += 1) {
+    const row = byDay.get(day - i * DAY_MS);
+    if (!row) return null;
+    total += row[field];
+  }
+  return total / 7;
+}
+
 export function enrichDailyMetrics(unifiedRows) {
-  // Группируем по (marketplace + sku) и сортируем по дате
   const groups = new Map();
-  unifiedRows.forEach((row) => {
-    const key = `${row.marketplace}__${row.sku}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push({ ...row });
-  });
+  for (const row of unifiedRows) {
+    const key = JSON.stringify([row.marketplace, row.sku]);
+    if (!groups.has(key)) groups.set(key, new Map());
+    const byDay = groups.get(key);
+    const day = Date.parse(row.date);
+    if (byDay.has(day)) {
+      throw new Error(`Повтор за ${row.date}: ${row.marketplace} ${row.sku}`);
+    }
+    byDay.set(day, row);
+  }
 
   const enriched = [];
-
-  groups.forEach((rows) => {
-    rows.sort((a, b) => a.date.localeCompare(b.date));
-
-    rows.forEach((r, idx) => {
-      // 1. Выручка = Выкуплено_шт × Цена_продажи
-      const revenue = r.buyouts * r.sellerPrice;
-
-      // 2. Чистая прибыль итого и на 1 выкуп (юнит-экономика)
-      const totalProfit =
-        r.buyouts > 0
-          ? revenue - r.commissionRub - r.logisticsRub - r.buyouts * r.costPrice
-          : 0;
-      const unitProfit = r.buyouts > 0 ? totalProfit / r.buyouts : 0;
-
-      // 3. Доля выкупа и доля возвратов
-      const buyoutRate = r.orders > 0 ? (r.buyouts / r.orders) * 100 : 0;
-      const returnRate = r.orders > 0 ? (r.returns / r.orders) * 100 : 0;
-
-      // 4. Оборачиваемость (запас в днях) = Текущий_остаток / Среднесуточные_выкупы_за_7_дней
-      const winStart = Math.max(0, idx - 6);
-      const windowSlice = rows.slice(winStart, idx + 1);
-      const avgBuyouts7d =
-        windowSlice.reduce((sum, item) => sum + item.buyouts, 0) / windowSlice.length;
-
-      let stockDays = 0;
-      if (r.stock <= 0) {
-        stockDays = 0;
-      } else if (avgBuyouts7d > 0) {
-        stockDays = r.stock / avgBuyouts7d;
-      } else {
-        stockDays = 99;
-      }
-
-      // 5. Индекс цен = Цена_селлера / Цена_конкурента
-      const priceIndex = r.competitorPrice > 0 ? r.sellerPrice / r.competitorPrice : 1;
-
-      // Базовая линия заказов за предыдущие 7 дней (для детекции падения продаж)
-      const prevStart = Math.max(0, idx - 7);
-      const prevSlice = rows.slice(prevStart, idx);
-      const prevAvgOrders7d =
-        prevSlice.length >= 3
-          ? prevSlice.reduce((sum, item) => sum + item.orders, 0) / prevSlice.length
-          : null;
-
-      const salesDropPct =
-        prevAvgOrders7d && prevAvgOrders7d > 0
-          ? ((prevAvgOrders7d - r.orders) / prevAvgOrders7d) * 100
-          : 0;
-
+  for (const byDay of groups.values()) {
+    for (const [day, row] of byDay) {
+      const { orders, buyouts, returns, stock, sellerPrice, competitorPrice } = row;
+      const revenue = buyouts * sellerPrice;
+      const totalProfit = buyouts
+        ? revenue - row.commissionRub - row.logisticsRub - buyouts * row.costPrice
+        : 0;
+      const avgBuyouts7d = averageForWeek(byDay, day, 'buyouts', 0);
+      const prevAvgOrders7d = averageForWeek(byDay, day, 'orders', 1);
+      const stockDays = stock === 0 ? 0 : avgBuyouts7d > 0 ? stock / avgBuyouts7d : null;
       enriched.push({
-        ...r,
-        revenue: Number(revenue.toFixed(2)),
-        totalProfit: Number(totalProfit.toFixed(2)),
-        unitProfit: Number(unitProfit.toFixed(2)),
-        buyoutRate: Number(buyoutRate.toFixed(1)),
-        returnRate: Number(returnRate.toFixed(1)),
-        avgBuyouts7d: Number(avgBuyouts7d.toFixed(2)),
-        stockDays: Number(stockDays.toFixed(1)),
-        priceIndex: Number(priceIndex.toFixed(3)),
-        prevAvgOrders7d: prevAvgOrders7d !== null ? Number(prevAvgOrders7d.toFixed(1)) : null,
-        salesDropPct: Number(salesDropPct.toFixed(1)),
+        ...row,
+        revenue,
+        totalProfit,
+        unitProfit: buyouts ? totalProfit / buyouts : null,
+        buyoutRate: orders ? 100 * buyouts / orders : null,
+        returnRate: orders ? 100 * returns / orders : null,
+        avgBuyouts7d,
+        stockDays,
+        priceIndex: competitorPrice > 0 ? sellerPrice / competitorPrice : null,
+        prevAvgOrders7d,
+        salesDropPct: prevAvgOrders7d > 0 ? (prevAvgOrders7d - orders) * 100 / prevAvgOrders7d : null,
       });
-    });
-  });
-
+    }
+  }
   return enriched.sort((a, b) => a.date.localeCompare(b.date) || a.sku.localeCompare(b.sku));
 }
 
@@ -166,6 +133,13 @@ export function aggregateKpis(rows) {
 /**
  * Сводная таблица по SKU (режим 'pair' = SKU + Площадка, режим 'sku' = агрегация по SKU)
  */
+function combinedStockDays(rows, stock) {
+  if (stock === 0) return 0;
+  if (!rows.every((row) => Number.isFinite(row.avgBuyouts7d))) return null;
+  const dailyBuyouts = rows.reduce((total, row) => total + row.avgBuyouts7d, 0);
+  return dailyBuyouts > 0 ? stock / dailyBuyouts : null;
+}
+
 export function aggregateBySku(rows, groupMode = 'pair') {
   const map = new Map();
 
@@ -226,9 +200,7 @@ export function aggregateBySku(rows, groupMode = 'pair') {
         ? acc.latestStock
         : mpEntries.reduce((s, item) => s + item.stock, 0);
     const currentStockDays =
-      groupMode === 'pair'
-        ? acc.latestStockDays
-        : averageKnown(mpEntries.map((row) => row.stockDays), 1);
+      groupMode === 'pair' ? acc.latestStockDays : combinedStockDays(mpEntries, currentStock);
 
     return {
       key: acc.key,

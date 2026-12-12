@@ -1,5 +1,6 @@
 """Локальный дашборд продаж и остатков WB и Ozon."""
 
+import csv
 from datetime import date
 from io import BytesIO
 from math import isfinite
@@ -44,21 +45,21 @@ LABELS = {
     "return_rate_pct": "Возвраты, %", "stock_days": "Запас, дней",
     "avg_daily_buyouts_7d": "Выкупы за 7 дней, шт./день",
     "rule": "Аномалия", "value": "Значение", "threshold": "Порог",
-    "reference_value": "База сравнения",
+    "reference_value": "База сравнения", "severity": "Критичность",
 }
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
 def load_dataset(sources):
     rows, catalog, defaults = normalize_sources(*sources)
-    if not rows:
-        raise ValueError("В исходных файлах нет строк для анализа.")
+    thresholds = {}
     for field, (label, low, high, _) in THRESHOLD_CONTROLS.items():
         value = float(defaults[field])
         if not isfinite(value) or value < low or (high is not None and value > high):
             raise ValueError(f"Недопустимый порог в справочнике: {label}.")
-    analyze_sales(rows, Thresholds.from_catalog_defaults(defaults))
-    return rows, catalog, defaults
+        thresholds[field] = value
+    Thresholds.from_catalog_defaults(thresholds)
+    return rows, catalog, thresholds
 
 
 def inventory_alerts(metrics, thresholds):
@@ -93,11 +94,20 @@ def calculate_dashboard(rows, thresholds):
         .merge(products, on=KEYS, validate="one_to_one")
         .sort_values(KEYS)
     )
-    for field in ("profit_per_buyout_rub", "stock_days", "price_index"):
+    for field in ("profit_per_buyout_rub", "stock_days", "price_index", "avg_daily_buyouts_7d"):
         daily[field] = pd.to_numeric(daily[field])
     anomalies = pd.DataFrame(
         alerts, columns=KEYS + ["rule", "value", "threshold", "reference_value"],
     ).sort_values("date", ascending=False, kind="stable")
+    rule, value = anomalies["rule"], anomalies["value"]
+    critical = (
+        rule.eq("out_of_stock")
+        | (rule.eq("price_index_high") & value.ge(thresholds["price_index_max"] + 0.1))
+        | (rule.eq("orders_drop") & value.ge(60))
+        | (rule.eq("high_return_rate") & value.ge(25))
+        | (rule.eq("low_stock") & value.le(2))
+    )
+    anomalies["severity"] = critical.map({True: "Критическая", False: "Предупреждение"})
     return daily, anomalies
 
 
@@ -125,9 +135,16 @@ def summarize(daily, per_marketplace):
         revenue_rub=("revenue_rub", "sum"), profit=("profit", "sum"),
         price_index=("price_index", "mean"),
     )
-    stock = snapshot.groupby(groups, as_index=False).agg(
-        stock=("stock", "sum"), stock_days=("stock_days", "mean"),
-    )
+    if per_marketplace:
+        stock = snapshot[groups + ["stock", "stock_days"]]
+    else:
+        stock = snapshot.groupby(groups, as_index=False).agg(
+            stock=("stock", "sum"),
+            daily_buyouts=("avg_daily_buyouts_7d", lambda values: values.sum(min_count=len(values))),
+        )
+        stock["stock_days"] = stock["stock"] / stock["daily_buyouts"].replace(0, float("nan"))
+        stock.loc[stock["stock"].eq(0), "stock_days"] = 0.0
+        stock = stock.drop(columns="daily_buyouts")
     totals["profit_per_buyout_rub"] = totals["profit"] / totals["buyouts"].replace(0, float("nan"))
     totals["buyout_rate_pct"] = totals["buyouts"] / totals["orders"].replace(0, float("nan")) * 100
     totals["return_rate_pct"] = totals["returns"] / totals["orders"].replace(0, float("nan")) * 100
@@ -145,6 +162,8 @@ def excel_report(summary, daily, anomalies):
         for name, table in (
             ("Сводка", summary), ("Данные по дням", daily), ("Аномалии", anomalies),
         ):
+            if "Дата" in table:
+                table = table.assign(Дата=pd.to_datetime(table["Дата"]).dt.date)
             table.to_excel(writer, sheet_name=name, index=False)
             sheet = writer.sheets[name]
             sheet.freeze_panes = "C2"
@@ -182,7 +201,7 @@ def render_kpis(daily):
         column.metric(label, value, border=True)
 
 
-def render_chart(daily):
+def render_chart(daily, thresholds):
     charts = {
         "Выручка по площадкам": ("revenue_rub",),
         "Заказы и выкупы": ("orders", "buyouts"),
@@ -205,6 +224,11 @@ def render_chart(daily):
         series["buyout_rate_pct"] = series["buyouts"] / order_count * 100
         series["return_rate_pct"] = series["returns"] / order_count * 100
         series = series[list(fields)].rename(columns=LABELS)
+        if chart == "Индекс цен":
+            series["Нижний порог"] = thresholds["price_index_min"]
+            series["Верхний порог"] = thresholds["price_index_max"]
+        if chart == "Выкуп и возвраты":
+            series["Порог возвратов, %"] = thresholds["max_return_rate_pct"]
     series.index = pd.to_datetime(series.index).rename("Дата")
     st.line_chart(series, height=300)
 
@@ -213,6 +237,11 @@ def set_filters(interval, marketplace="all", skus=None):
     st.session_state.update(
         period_start=interval[0], period_end=interval[1], marketplace=marketplace, skus=skus or [],
     )
+
+
+def reset_filters(date_bounds):
+    st.session_state.pop("demo", None)
+    set_filters(date_bounds)
 
 
 def select_demo(date_bounds):
@@ -247,7 +276,7 @@ def sidebar(rows, defaults):
             st.selectbox("Контрольный кейс", [None, *demos], key="demo",
                          format_func=lambda value: value or "Выберите кейс",
                          on_change=select_demo, args=(date_bounds,))
-        st.button("Сбросить фильтры", on_click=set_filters, args=(date_bounds,))
+        st.button("Сбросить фильтры", on_click=reset_filters, args=(date_bounds,))
         st.session_state.setdefault("period_start", date_bounds[0])
         st.session_state.setdefault("period_end", date_bounds[1])
         first, last = st.columns(2)
@@ -271,9 +300,14 @@ def sidebar(rows, defaults):
 
 
 def load_inputs():
-    if "sources" not in st.session_state:
-        st.session_state.sources = read_sources()
-    sources = st.session_state.sources
+    sources = st.session_state.get("sources")
+    source_error = None
+    if sources is None:
+        try:
+            sources = read_sources()
+        except (OSError, ValueError) as error:
+            source_error = error
+            sources = (None, None, None)
     with st.sidebar.expander("Исходные файлы"):
         with st.form("upload"):
             uploads = (
@@ -285,37 +319,48 @@ def load_inputs():
         if applied and any(uploads):
             candidate = tuple(upload.getvalue() if upload else current
                               for upload, current in zip(uploads, sources))
-            try:
-                load_dataset(candidate)
-            except (ValueError, KeyError, TypeError) as error:
-                st.error(f"Ошибка загрузки: {error}")
+            if any(item is None for item in candidate):
+                st.error("Загрузите обе выгрузки и справочник.")
             else:
-                st.session_state.sources = sources = candidate
-                for key in ("period_start", "period_end", "marketplace", "skus", "demo",
-                            *THRESHOLD_CONTROLS):
-                    st.session_state.pop(key, None)
-                st.success("Выгрузки обновлены.")
+                try:
+                    load_dataset(candidate)
+                except (ValueError, KeyError, TypeError, csv.Error) as error:
+                    st.error(f"Ошибка загрузки: {error}")
+                else:
+                    st.session_state.sources = sources = candidate
+                    source_error = None
+                    for key in ("period_start", "period_end", "marketplace", "skus", "demo",
+                                *THRESHOLD_CONTROLS):
+                        st.session_state.pop(key, None)
+                    st.success("Выгрузки обновлены.")
         elif applied:
             st.info("Выберите хотя бы один файл.")
-    return load_dataset(sources)
+    if source_error:
+        raise source_error
+    dataset = load_dataset(sources)
+    st.session_state.sources = sources
+    return dataset
 
 
-def render_dashboard(rows, daily, alerts):
+def render_dashboard(rows, daily, alerts, thresholds):
     render_kpis(daily)
     overview, journal, details = st.tabs(["Обзор", f"Аномалии · {len(alerts)}", "Данные и экспорт"])
     daily_display, alerts_display = display_frame(daily), display_frame(alerts)
     with overview:
         st.subheader("Динамика")
-        render_chart(daily)
+        render_chart(daily, thresholds)
         st.subheader("Сводка по товарам")
         per_marketplace = st.toggle("Разбить по площадкам", value=True)
         summary = display_frame(summarize(daily, per_marketplace))
         st.dataframe(summary.round(2), hide_index=True)
     with journal:
         selected = st.multiselect("Типы аномалий", list(RULES.values()), placeholder="Все аномалии")
+        severity = st.selectbox("Критичность", ["Все", "Критическая", "Предупреждение"])
         visible_alerts = alerts_display
         if selected:
             visible_alerts = alerts_display[alerts_display[LABELS["rule"]].isin(selected)]
+        if severity != "Все":
+            visible_alerts = visible_alerts[visible_alerts[LABELS["severity"]].eq(severity)]
         if visible_alerts.empty:
             st.info("По выбранным условиям аномалий нет.")
         else:
@@ -341,7 +386,7 @@ def main():
     st.title("UnitPulse · WB и Ozon")
     try:
         rows, catalog, defaults = load_inputs()
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, csv.Error) as error:
         st.error(f"Не удалось прочитать исходные данные: {error}")
         return
 
@@ -368,7 +413,7 @@ def main():
         st.info("За этот период по выбранным товарам данных нет.")
         return
 
-    render_dashboard(rows, daily, alerts)
+    render_dashboard(rows, daily, alerts, thresholds)
 
 
 if __name__ == "__main__":
