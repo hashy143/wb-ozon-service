@@ -55,6 +55,253 @@ LABELS = {
     "reference_value": "База сравнения", "severity": "Критичность",
 }
 
+WILDZONE_LOGO_SVG = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 112" width="168" height="52" role="img" aria-label="WildZon(e) ДИКАЯ ЗОНА">
+  <g font-family="'Nunito', 'Rubik', 'Segoe UI', Roboto, Arial, sans-serif" font-weight="800" letter-spacing="-1.2">
+    <text x="4" y="64" font-size="60" fill="#7C14CD">Wild</text>
+    <text x="148" y="64" font-size="60" fill="#0259FA">Zon(e)</text>
+  </g>
+  <g font-family="'Rubik', 'Montserrat', 'Arial Black', sans-serif" font-weight="900" font-style="italic" letter-spacing="0.6">
+    <text x="122" y="98" font-size="25" fill="#7C14CD">ДИКАЯ</text>
+    <text x="228" y="98" font-size="25" fill="#0259FA">ЗОНА</text>
+  </g>
+</svg>
+""".strip()
+
+
+def layout_and_theme_css(dark_mode: bool) -> str:
+    """Воздушная плоская вёрстка с чёткими линиями-разделителями, острыми линиями графиков и поддержкой тем."""
+    if dark_mode:
+        palette = """
+        :root {
+            color-scheme: dark;
+            --wz-bg: #0E1117;
+            --wz-surface: #141922;
+            --wz-control: #1B212D;
+            --wz-line: #28303E;
+            --wz-line-strong: #374151;
+            --wz-text: #E6EDF3;
+            --wz-muted: #8B949E;
+            --wz-wb-soft: rgba(161, 71, 207, 0.14);
+            --wz-ozon-soft: rgba(59, 128, 230, 0.14);
+        }
+        """
+        dataframe_vars = """
+        [data-testid="stDataFrame"] [data-testid="glideDataEditor"] {
+            --gdg-bg-cell: #0E1117;
+            --gdg-bg-cell-medium: #141922;
+            --gdg-bg-header: #141922;
+            --gdg-bg-header-has-focus: #1B212D;
+            --gdg-bg-header-hovered: #1B212D;
+            --gdg-text-dark: #E6EDF3;
+            --gdg-text-medium: #9BA3AF;
+            --gdg-text-light: #8B949E;
+            --gdg-text-header: #E6EDF3;
+            --gdg-border-color: #28303E;
+            --gdg-horizontal-border-color: #28303E;
+        }
+        """
+    else:
+        palette = """
+        :root {
+            color-scheme: light;
+            --wz-bg: #FFFFFF;
+            --wz-surface: #F8FAFC;
+            --wz-control: #F8FAFC;
+            --wz-line: #E5E7EB;
+            --wz-line-strong: #D1D5DB;
+            --wz-text: #111827;
+            --wz-muted: #6B7280;
+            --wz-wb-soft: #F3E8FC;
+            --wz-ozon-soft: #E8F1FF;
+        }
+        """
+        dataframe_vars = """
+        [data-testid="stDataFrame"] [data-testid="glideDataEditor"] {
+            --gdg-bg-cell: #FFFFFF;
+            --gdg-bg-cell-medium: #F9FAFB;
+            --gdg-bg-header: #F8FAFC;
+            --gdg-bg-header-has-focus: #F1F5F9;
+            --gdg-bg-header-hovered: #F1F5F9;
+            --gdg-text-dark: #111827;
+            --gdg-text-medium: #4B5563;
+            --gdg-text-light: #6B7280;
+            --gdg-text-header: #111827;
+            --gdg-border-color: #E5E7EB;
+            --gdg-horizontal-border-color: #E5E7EB;
+        }
+        """
+
+    return f"""
+    <style>
+    {palette}
+
+    .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stHeader"] {{
+        background-color: var(--wz-bg) !important;
+        color: var(--wz-text) !important;
+    }}
+    h1, h2, h3, h4, p, span, label, div {{
+        color: var(--wz-text);
+    }}
+    [data-testid="stCaptionContainer"] p, small {{
+        color: var(--wz-muted) !important;
+    }}
+
+    /* Логотип остаётся ярким в обеих темах */
+    .wz-logo svg {{
+        display: block;
+        filter: none !important;
+    }}
+
+    /* Верхняя шапка — ровная нижняя линия */
+    .st-key-masthead {{
+        background: transparent !important;
+        border: none !important;
+        border-bottom: 1px solid var(--wz-line) !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        padding: 0 0 0.75rem 0 !important;
+        margin-bottom: 1rem !important;
+    }}
+
+    /* Панель фильтров без лишней коробки, с выровненными по высоте элементами */
+    .st-key-filter_bar {{
+        background: transparent !important;
+        border: none !important;
+        border-bottom: 1px solid var(--wz-line) !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        padding: 0 0 0.9rem 0 !important;
+        margin-bottom: 1rem !important;
+    }}
+    .st-key-filter_bar [data-baseweb="input"] > div,
+    .st-key-filter_bar button,
+    .st-key-date_control button,
+    .st-key-masthead button {{
+        min-height: 38px !important;
+        height: 38px !important;
+        border-radius: 8px !important;
+        background-color: var(--wz-control) !important;
+        border: 1px solid var(--wz-line-strong) !important;
+        color: var(--wz-text) !important;
+        box-shadow: none !important;
+    }}
+    input, textarea {{
+        color: var(--wz-text) !important;
+    }}
+    input::placeholder {{
+        color: var(--wz-muted) !important;
+    }}
+
+    /* Радио-переключатели вкладок и площадок */
+    div[role="radiogroup"] {{
+        background: transparent !important;
+        border: none !important;
+        gap: 0.75rem;
+    }}
+    .st-key-masthead div[role="radiogroup"] label {{
+        padding: 0.35rem 0.25rem !important;
+        border-bottom: 2px solid transparent !important;
+        border-radius: 0 !important;
+        background: transparent !important;
+    }}
+    .st-key-masthead div[role="radiogroup"] label[data-checked="true"],
+    .st-key-masthead div[role="radiogroup"] label:has(input:checked) {{
+        border-bottom: 2px solid #7C14CD !important;
+        font-weight: 600;
+    }}
+
+    /* KPI-метрики: плоские, разделены тонкими вертикальными линиями */
+    [class*="st-key-kpis_"] {{
+        border-bottom: 1px solid var(--wz-line);
+        padding-bottom: 1rem;
+        margin-bottom: 1.1rem;
+    }}
+    [class*="st-key-kpis_"] [data-testid="column"]:not(:last-child) {{
+        border-right: 1px solid var(--wz-line);
+        padding-right: 1rem;
+    }}
+    [class*="st-key-kpis_"] [data-testid="stMetric"] {{
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        padding: 0.15rem 0 !important;
+    }}
+    [data-testid="stMetricLabel"] p {{
+        color: var(--wz-muted) !important;
+    }}
+
+    /* График и блок внимания — разделены аккуратной вертикальной линией */
+    .st-key-overview_charts {{
+        border-bottom: 1px solid var(--wz-line);
+        padding-bottom: 1.1rem;
+        margin-bottom: 1.1rem;
+    }}
+    .st-key-trend_panel,
+    .st-key-attention_panel,
+    .st-key-sku_summary {{
+        background: transparent !important;
+        border: none !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        padding: 0 !important;
+    }}
+    .st-key-attention_panel {{
+        border-left: 1px solid var(--wz-line) !important;
+        padding-left: 1.25rem !important;
+    }}
+
+    /* Заставляем линии Vega-Lite / st.line_chart отрисовываться строго острыми углами */
+    .stVegaLiteChart svg path {{
+        stroke-linejoin: miter !important;
+        stroke-linecap: butt !important;
+    }}
+
+    /* Карточки в блоке «Требуют внимания» */
+    .attention-item {{
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 0.2rem 0.5rem;
+        padding: 0.65rem 0.8rem;
+        border-radius: 8px;
+        border: 1px solid var(--wz-line);
+        margin-bottom: 0.55rem;
+        background-color: var(--wz-surface);
+    }}
+    .attention-item--wb {{
+        background-color: var(--wz-wb-soft);
+        border-left: 3px solid #7C14CD;
+    }}
+    .attention-item--ozon {{
+        background-color: var(--wz-ozon-soft);
+        border-left: 3px solid #0259FA;
+    }}
+    .attention-item time,
+    .attention-item span {{
+        color: var(--wz-muted) !important;
+        font-size: 0.83rem;
+    }}
+    .attention-item span {{
+        grid-column: 1 / -1;
+    }}
+
+    /* Селекты и поповеры */
+    [data-baseweb="select"] > div,
+    [data-baseweb="popover"] > div {{
+        background-color: var(--wz-surface) !important;
+        border-color: var(--wz-line-strong) !important;
+        color: var(--wz-text) !important;
+    }}
+
+    /* Таблицы */
+    [data-testid="stDataFrame"] {{
+        border: 1px solid var(--wz-line) !important;
+        border-radius: 8px !important;
+    }}
+    {dataframe_vars}
+    </style>
+    """
+
 
 @st.cache_data(show_spinner=False, max_entries=8)
 def load_dataset(sources):
@@ -169,15 +416,22 @@ def display_frame(frame):
 
 
 def show_table(frame, preferred_columns=()):
+    dark_mode = st.session_state.get("dark_mode", False)
+    dark_bg = {"WB": "rgba(161, 71, 207, 0.22)", "Ozon": "rgba(59, 128, 230, 0.22)"}
+    dark_fg = {"WB": "#D8B4FE", "Ozon": "#93C5FD"}
     styles = {
-        label: f"color: {PLATFORM_COLORS[code][0]}; background-color: {PLATFORM_BACKGROUNDS[code]}"
+        label: (
+            f"color: {dark_fg[code]}; background-color: {dark_bg[code]}"
+            if dark_mode
+            else f"color: {PLATFORM_COLORS[code][0]}; background-color: {PLATFORM_BACKGROUNDS[code]}"
+        )
         for code, label in PLATFORMS.items()
     }
     styled = frame.round(2).style.map(lambda label: styles.get(label, ""), subset=["Площадка"])
     column_order = list(dict.fromkeys([*preferred_columns, *frame.columns]))
     marketplace_column = st.column_config.TextColumn("Площадка", width="small")
     st.dataframe(styled, hide_index=True, column_order=column_order,
-                 column_config={"Площадка": marketplace_column})
+                 column_config={"Площадка": marketplace_column}, use_container_width=True)
 
 
 def navigate(page):
@@ -186,9 +440,20 @@ def navigate(page):
 
 def render_header():
     with st.container(key="masthead"):
-        logo, navigation, export_slot = st.columns([1, 3.8, 1], vertical_alignment="center")
-        logo.image((ASSETS / "wildzone-logo.svg").read_text(encoding="utf-8"), width=150)
+        logo, navigation, theme_slot, export_slot = st.columns(
+            [1.15, 3.05, 0.7, 0.9], vertical_alignment="center"
+        )
+        logo.html(f'<div class="wz-logo">{WILDZONE_LOGO_SVG}</div>')
         page = navigation.radio("Раздел", PAGES, horizontal=True, key="view", label_visibility="collapsed")
+        dark_mode = st.session_state.get("dark_mode", False)
+        if theme_slot.button(
+            "Светлая" if dark_mode else "Тёмная",
+            icon=":material/light_mode:" if dark_mode else ":material/dark_mode:",
+            key="theme_toggle",
+            use_container_width=True,
+        ):
+            st.session_state["dark_mode"] = not dark_mode
+            st.rerun()
     return page, export_slot
 
 
@@ -273,13 +538,15 @@ def render_chart(daily, thresholds):
             colors.append(color)
 
     chart_data = pd.DataFrame(series)
+    dark_mode = st.session_state.get("dark_mode", False)
+    threshold_colors = ["#6E7681", "#9BA3AF"] if dark_mode else ["#98A2B3", "#475467"]
     if chart == "Индекс цен":
         chart_data["Нижний порог"] = thresholds["price_index_min"]
         chart_data["Верхний порог"] = thresholds["price_index_max"]
-        colors.extend(["#98A2B3", "#475467"])
+        colors.extend(threshold_colors)
     if chart == "Выкуп и возвраты":
         chart_data["Порог возвратов, %"] = thresholds["max_return_rate_pct"]
-        colors.append("#475467")
+        colors.append(threshold_colors[1])
     chart_data.index = pd.to_datetime(chart_data.index).rename("Дата")
     y_labels = {
         "Выручка по площадкам": "₽",
@@ -296,7 +563,6 @@ def set_filters(interval, marketplace="all", sku=None):
     st.session_state.update(period_start=interval[0], period_end=interval[1], marketplace=marketplace, search="")
     for code in PLATFORMS:
         st.session_state[f"skus_{code.lower()}"] = [sku] if code == marketplace and sku else []
-
 
 
 def reset_filters(date_bounds):
@@ -545,7 +811,13 @@ def render_dashboard(page, export_slot, rows, daily, alerts, thresholds):
 
 def main():
     st.set_page_config(page_title="WildZon(e) · WB и Ozon", layout="wide")
-    st.html(ASSETS / "wildzone-theme.css")
+    st.session_state.setdefault("dark_mode", False)
+
+    theme_css = ASSETS / "wildzone-theme.css"
+    if theme_css.exists():
+        st.html(theme_css)
+    st.html(layout_and_theme_css(st.session_state["dark_mode"]))
+
     page, export_slot = render_header()
     with st.container(key="page_heading"):
         introduction, date_slot = st.columns([3, 1.15], vertical_alignment="center")
