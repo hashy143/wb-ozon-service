@@ -1,24 +1,22 @@
 .stApp {
-  --ink: #172033;
-  --muted: #556174;
-  --line: #e6eaf0;
-  --purple: #7c14cd;
-  --blue: #0259fa;
-  --wild-tint: #f3e8fc;
-  --ozon-tint: #e8f1ff;
-  --accent: var(--purple);
+  --ink: currentColor;
+  --muted: color-mix(in srgb, currentColor 76%, transparent);
+  --line: color-mix(in srgb, currentColor 14%, transparent);
+  --control-line: color-mix(in srgb, currentColor 24%, transparent);
+  --wild-purple: color-mix(in srgb, #984de1 75%, currentColor);
+  --ozon-blue: color-mix(in srgb, #3e7ffd 75%, currentColor);
+  --wild-tint: color-mix(in srgb, var(--wild-purple) 14%, transparent);
+  --ozon-tint: color-mix(in srgb, var(--ozon-blue) 14%, transparent);
+  --accent: var(--wild-purple);
   --accent-tint: var(--wild-tint);
-  background: #fff;
+  --control-height: 40px;
+  --control-radius: 8px;
 }
 
 .stApp:has(.st-key-marketplace input[value="2"]:checked),
 .stApp:has(.st-key-kpis_ozon) {
   --accent: var(--blue);
   --accent-tint: var(--ozon-tint);
-}
-
-[data-testid="stHeader"] {
-  background: #fff;
 }
 
 .stMainBlockContainer {
@@ -35,6 +33,9 @@
   max-height: 47px;
   object-fit: contain;
   object-position: left;
+  background: #fff;
+  border-radius: 5px;
+  padding: 2px 4px;
 }
 
 .st-key-masthead [role="radiogroup"],
@@ -110,12 +111,11 @@
 
 .st-key-page_heading button,
 .st-key-filter_bar button {
-  border-color: #d7dce5;
+  border-color: var(--control-line);
 }
 
 .st-key-filter_bar [data-baseweb="input"] {
-  background: #fff;
-  border-color: #d7dce5;
+  border-color: var(--control-line);
 }
 
 .st-key-filter_bar [data-baseweb="input"]:focus-within {
@@ -165,7 +165,7 @@
 
 .st-key-attention_panel {
   padding: 0 0 0.5rem 1.35rem;
-  border-left: 1px solid var(--line);
+
 }
 
 .attention-item {
@@ -244,7 +244,6 @@
 
   .st-key-attention_panel {
     padding-left: 0;
-    border-left: 0;
   }
 
   :is(.st-key-kpis_all,.st-key-kpis_wb,.st-key-kpis_ozon)
@@ -267,7 +266,6 @@
 
 
 /* Shared control geometry */
-.stApp { --control-height: 40px; --control-radius: 8px; }
 :is(.st-key-masthead, .st-key-filter_bar) [role="radiogroup"] {
   display: flex; align-items: center; flex-wrap: wrap;
   min-height: var(--control-height); gap: 4px;
@@ -297,7 +295,10 @@ button[data-testid="stPopoverButton"] {
 }
 :is(.st-key-masthead, .st-key-page_heading, .st-key-filter_bar)
 :is([data-testid="stDownloadButton"] button, button[data-testid="stPopoverButton"]) {
-  height: var(--control-height); width: 100%; padding: 0 10px;
+  height: var(--control-height);
+  width: 100%;
+  padding: 0 10px;
+  border-width: 1px;
 }
 .st-key-filter_bar [data-baseweb="input"] {
   box-sizing: border-box; height: var(--control-height);
@@ -309,7 +310,8 @@ button[data-testid="stPopoverButton"] {
 }
 .st-key-masthead_export,
 .st-key-date_control [data-testid="stElementContainer"] {
-  align-self: stretch; width: 100%;
+  align-self: stretch;
+  width: 100%;
 }
 @media (max-width: 1000px) {
   :is(.st-key-masthead, .st-key-filter_bar) [role="radiogroup"] label { padding-inline: 8px; }
@@ -323,4 +325,30 @@ button[data-testid="stPopoverButton"] {
   }
   .st-key-masthead [role="radiogroup"] { justify-content: flex-start; }
   .st-key-filter_bar [role="radiogroup"] label { flex: 1 1 auto; }
+}
+
+/* Let the column carry the rule so it reaches the chart legend. */
+@media (min-width: 761px) {
+  .st-key-overview_charts [data-testid="stColumn"]:has(.st-key-attention_panel) {
+    border-left: 1px solid var(--line);
+  }
+}
+
+.st-key-overview_charts > [data-testid="stHorizontalBlock"] {
+  align-items: stretch;
+}
+
+.st-key-trend_panel h3,
+.st-key-attention_panel h3 {
+  margin: 0;
+  min-height: var(--control-height);
+  display: flex;
+  align-items: center;
+}
+
+@media (max-width: 760px) {
+  .st-key-trend_panel h3,
+  .st-key-attention_panel h3 {
+    min-height: 0;
+  }
 }

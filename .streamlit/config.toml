@@ -6,7 +6,13 @@ gatherUsageStats = false
 
 [theme]
 base = "light"
+baseRadius = "8px"
+buttonRadius = "8px"
+showWidgetBorder = true
 primaryColor = "#7C14CD"
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F4F5F8"
-textColor = "#202432"
+secondaryBackgroundColor = "#F5F7FA"
+textColor = "#172033"
+borderColor = "#DCE2EC"
+dataframeBorderColor = "#E6EAF0"
+dataframeHeaderBackgroundColor = "#F5F7FA"

@@ -74,7 +74,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(record["product_name"], "' =1+1")
 
     def test_streamlit_demo_cases(self):
-        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
+        app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=20).run()
         self.assertFalse(app.exception)
         self.assertEqual(app.radio(key="view").value, "Обзор")
         self.assertEqual(len(app.metric), 4)
@@ -91,7 +91,7 @@ class ProjectTests(unittest.TestCase):
         self.assertIsNone(app.selectbox(key="demo").value)
 
     def test_search_filters_platform_and_exports_remain_available(self):
-        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
+        app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=20).run()
         app.radio(key="marketplace").set_value("Ozon").run()
         app.text_input(key="search").set_value("sku-102").run()
         self.assertFalse(app.exception)
@@ -105,8 +105,8 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(app.info)
 
     def test_missing_local_files_leave_upload_available(self):
-        with patch("streamlit_app.read_sources", side_effect=ValueError("Выгрузки отсутствуют")):
-            app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
+        with patch("filter.read_sources", side_effect=ValueError("Выгрузки отсутствуют")):
+            app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=20).run()
         self.assertFalse(app.exception)
         self.assertIn("Выгрузки отсутствуют", app.error[0].value)
         self.assertEqual(len(app.get("file_uploader")), 3)

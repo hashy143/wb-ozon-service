@@ -25,6 +25,7 @@ DEMO_CASES = {
 PLATFORMS = {"WB": "Wildberries", "Ozon": "Ozon"}
 PLATFORM_COLORS = {"WB": ("#7C14CD", "#A147CF"), "Ozon": ("#0259FA", "#3B80E6")}
 PLATFORM_BACKGROUNDS = {"WB": "#F3E8FC", "Ozon": "#E8F1FF"}
+CHART_COLORS = {"WB": ("#9547DC", "#A45CC9"), "Ozon": ("#3374FA", "#4184CF")}
 ASSETS = Path(__file__).with_name("assets")
 PAGES = ("Обзор", "Аномалии", "Отчёты")
 MONTHS = "янв фев мар апр май июн июл авг сен окт ноя дек".split()
@@ -246,7 +247,7 @@ def render_chart(daily, thresholds):
         "Остатки": ("stock",),
         "Индекс цен": ("price_index",),
     }
-    title, control = st.columns([1.65, 1], gap="small", vertical_alignment="center")
+    title, control = st.columns([1.65, 1], gap="small", vertical_alignment="top")
     chart = control.selectbox("Показатель графика", list(charts), label_visibility="collapsed",
                               format_func=lambda name: "Выручка" if name == "Выручка по площадкам" else name)
     title.subheader(chart)
@@ -267,7 +268,7 @@ def render_chart(daily, thresholds):
         if marketplace not in present:
             continue
         marketplace_days = daily_totals.xs(marketplace, level="marketplace")
-        for field, color in zip(fields, PLATFORM_COLORS[marketplace]):
+        for field, color in zip(fields, CHART_COLORS[marketplace]):
             name = label if len(fields) == 1 else f"{label} · {LABELS[field]}"
             series[name] = marketplace_days[field]
             colors.append(color)
@@ -276,10 +277,10 @@ def render_chart(daily, thresholds):
     if chart == "Индекс цен":
         chart_data["Нижний порог"] = thresholds["price_index_min"]
         chart_data["Верхний порог"] = thresholds["price_index_max"]
-        colors.extend(["#98A2B3", "#475467"])
+        colors.extend(["#7C8798", "#657188"])
     if chart == "Выкуп и возвраты":
         chart_data["Порог возвратов, %"] = thresholds["max_return_rate_pct"]
-        colors.append("#475467")
+        colors.append("#657188")
     chart_data.index = pd.to_datetime(chart_data.index).rename("Дата")
     y_labels = {
         "Выручка по площадкам": "₽",
