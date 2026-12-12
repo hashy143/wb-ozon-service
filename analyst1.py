@@ -1,22 +1,14 @@
-"""Sales and price analysis for WB and Ozon reports (Python 3.9+).
+"""Анализ продаж и цен WB и Ozon. Python 3.9+.
 
-Use load_marketplace_reports to normalize the two original CSVs with the
-catalog JSON. It also exposes the original thresholds for the whole team.
-Call analyze_sales with an iterable of dictionaries, one per date,
-marketplace and SKU. Dates must be ISO strings or date/datetime objects.
-All prices are per unit, and commission_rub and logistics_rub are totals
-for the row. Input rows can also contain fields used by other analysts.
-
-The function returns (daily_metrics, alerts). Both are lists of dictionaries
-with date, marketplace and sku keys. Merge metrics by those keys and append
-alerts to the other analyst's alert list. Output dates are ISO strings.
+Запуск без аргументов ищет три файла кейса в папке Downloads.
+Для общего приложения используются load_marketplace_reports и analyze_sales.
 """
 
 import argparse
 import csv
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from statistics import mean
@@ -32,6 +24,7 @@ METRIC_FIELDS = KEY_FIELDS + ("revenue_rub", "profit_per_buyout_rub", "price_ind
 ALERT_FIELDS = KEY_FIELDS + (
     "rule", "value", "threshold", "reference_value",
 )
+REPORT_PATTERNS = ("wb_sales_export*.csv", "ozon_sales_export*.csv", "catalog_and_thresholds*.json")
 WB_COLUMNS = {
     "date": "Дата",
     "source_sku": "Артикул_WB",
@@ -60,7 +53,7 @@ OZON_COLUMNS = {
 
 @dataclass(frozen=True)
 class Thresholds:
-    """Defaults for normalized input without a catalog."""
+    """Пороги по умолчанию для таблицы, загруженной без справочника."""
 
     orders_drop_pct: float = 30.0
     order_baseline_days: int = 7
@@ -69,7 +62,7 @@ class Thresholds:
 
     @classmethod
     def from_catalog_defaults(cls, defaults: Mapping) -> "Thresholds":
-        """Map the catalog keys used by the sales and price rules."""
+        """Переносит пороги продаж и цен из JSON."""
         return cls(
             orders_drop_pct=float(defaults["sales_drop_pct"]),
             price_index_low=float(defaults["price_index_min"]),
@@ -87,10 +80,11 @@ class Thresholds:
 
 def _read_number(row: Mapping, field: str):
     raw = row[field]
-    if field == "competitor_price" and (raw is None or raw == ""):
+    is_competitor_price = field == "competitor_price"
+    if is_competitor_price and raw in (None, ""):
         return None
     value = float(raw)
-    if field == "competitor_price" and math.isnan(value):
+    if is_competitor_price and math.isnan(value):
         return None
     if not math.isfinite(value):
         raise ValueError(f"{field} must be finite")
@@ -101,6 +95,35 @@ def _read_number(row: Mapping, field: str):
     if field in ("sale_price", "competitor_price", "cost_price") and value < 0:
         raise ValueError(f"{field} must be nonnegative")
     return value
+
+
+def _normalize_marketplace_row(row: dict, marketplace: str, products: Mapping) -> dict:
+    source_sku = row.pop("source_sku").strip()
+    product = products.get(source_sku)
+    if product is None:
+        raise ValueError(f"SKU {source_sku!r} is missing from the catalog")
+
+    report_date = row["date"]
+    commission = row.pop("commission")
+    if marketplace == "WB":
+        day = datetime.strptime(report_date, "%d.%m.%Y").date()
+        revenue = _read_number(row, "bought_qty") * _read_number(row, "sale_price")
+        commission = revenue * float(commission) / 100
+    else:
+        day = date.fromisoformat(report_date)
+
+    row.update(
+        date=day.isoformat(),
+        marketplace=marketplace,
+        sku=product["sku"].strip(),
+        cost_price=product["cost_price"],
+        commission_rub=commission,
+    )
+    for field in NUMERIC_FIELDS:
+        row[field] = _read_number(row, field)
+    row["returned_qty"] = int(row["returned_qty"])
+    row["stock_qty"] = int(row["stock_qty"])
+    return row
 
 
 def _read_marketplace(
@@ -119,40 +142,20 @@ def _read_marketplace(
             row = {field: raw[column] for field, column in columns.items()}
             if None in raw or any(value is None for value in row.values()):
                 raise ValueError("unexpected number of fields")
-            source_sku = row.pop("source_sku").strip()
-            if source_sku not in products:
-                raise ValueError(f"SKU {source_sku!r} is missing from the catalog")
-            product = products[source_sku]
-            row["date"] = (
-                datetime.strptime(row["date"], "%d.%m.%Y").date() if is_wb
-                else date.fromisoformat(row["date"])
-            ).isoformat()
-            row["marketplace"] = marketplace
-            row["sku"] = product["sku"].strip()
-            row["cost_price"] = product["cost_price"]
-            commission = row.pop("commission")
-            if is_wb:
-                revenue = _read_number(row, "bought_qty") * _read_number(row, "sale_price")
-                commission = revenue * float(commission) / 100
-            row["commission_rub"] = commission
-            for field in NUMERIC_FIELDS:
-                row[field] = _read_number(row, field)
-            row["returned_qty"] = int(row["returned_qty"])
-            row["stock_qty"] = int(row["stock_qty"])
+            rows.append(_normalize_marketplace_row(row, marketplace, products))
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"{marketplace} CSV line {reader.line_num}: {error}") from error
-        rows.append(row)
     return rows
 
 
 def load_marketplace_reports(
     wb_csv: TextIO, ozon_csv: TextIO, catalog_json: TextIO,
 ) -> tuple[list[dict], dict]:
-    """Return normalized rows and the full default_thresholds mapping.
+    """Возвращает общие строки и словарь default_thresholds из JSON.
 
-    Open the source streams as UTF-8-sig. Ozon delivered_cnt is the
-    buyout count for these reports. Returned quantities and stock are
-    carried through so a second module can use the same normalized rows.
+    Откройте исходные файлы с кодировкой utf-8-sig. В выгрузке Ozon
+    delivered_cnt соответствует выкупам. Возвраты и остатки передаются
+    в общей таблице для расчётов второго аналитика.
     """
     catalog = json.load(catalog_json)
     products = catalog["products"]
@@ -171,16 +174,7 @@ def load_marketplace_reports(
     return rows, defaults
 
 
-def analyze_sales(
-    rows: Iterable[Mapping],
-    thresholds: Thresholds = Thresholds(),
-) -> tuple[list[dict], list[dict]]:
-    """Compute daily metrics and detect order drops and price deviations.
-
-    The order baseline uses the preceding complete window of calendar days
-    for the same marketplace and SKU. Missing days or a zero baseline
-    suppress the order-drop rule. A zero-order day still counts as a day.
-    """
+def _group_sales_by_day(rows: Iterable[Mapping]) -> dict:
     groups = {}
     for row_number, row in enumerate(rows, start=1):
         try:
@@ -198,119 +192,186 @@ def analyze_sales(
             group[day] = {field: _read_number(row, field) for field in NUMERIC_FIELDS}
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"Input row {row_number}: {error}") from error
+    return groups
 
+
+def _daily_metrics(sale: Mapping) -> dict:
+    bought = sale["bought_qty"]
+    revenue = bought * sale["sale_price"]
+    profit = (
+        revenue - sale["commission_rub"] - sale["logistics_rub"]
+        - bought * sale["cost_price"]
+    )
+    competitor_price = sale["competitor_price"]
+    return {
+        "revenue_rub": revenue,
+        "profit_per_buyout_rub": profit / bought if bought else None,
+        "price_index": sale["sale_price"] / competitor_price if competitor_price else None,
+    }
+
+
+def _price_alert(price_index, thresholds: Thresholds):
+    if price_index is None:
+        return None
+    if price_index < thresholds.price_index_low:
+        rule, limit = "price_index_low", thresholds.price_index_low
+    elif price_index > thresholds.price_index_high:
+        rule, limit = "price_index_high", thresholds.price_index_high
+    else:
+        return None
+    return {
+        "rule": rule, "value": price_index, "threshold": limit,
+        "reference_value": None,
+    }
+
+
+def _order_drop_alert(day: date, sales_by_day: Mapping, thresholds: Thresholds):
+    previous_orders = []
+    for offset in range(1, thresholds.order_baseline_days + 1):
+        previous_sale = sales_by_day.get(day - timedelta(days=offset))
+        if previous_sale is None:
+            return None
+        previous_orders.append(previous_sale["ordered_qty"])
+
+    baseline = mean(previous_orders)
+    if baseline <= 0:
+        return None
+    current_orders = sales_by_day[day]["ordered_qty"]
+    drop_pct = (baseline - current_orders) * 100 / baseline
+    if drop_pct < thresholds.orders_drop_pct:
+        return None
+    return {
+        "rule": "orders_drop", "value": drop_pct, "threshold": thresholds.orders_drop_pct,
+        "reference_value": baseline,
+    }
+
+
+def analyze_sales(
+    rows: Iterable[Mapping],
+    thresholds: Thresholds = Thresholds(),
+) -> tuple[list[dict], list[dict]]:
+    """Возвращает два списка: дневные метрики и срабатывания правил.
+
+    Ключ каждой записи — date (ISO), marketplace, sku. Входные даты можно
+    передать как ISO-строки или объекты date/datetime. Комиссия и логистика
+    указаны в рублях за день, цены и себестоимость — за единицу.
+    Падение заказов сравнивается с предыдущими календарными днями
+    того же SKU и площадки. Для сравнения нужны данные за всё окно.
+    """
+    groups = _group_sales_by_day(rows)
     metrics, alerts = [], []
-    baseline_offsets = [
-        timedelta(days=offset)
-        for offset in range(1, thresholds.order_baseline_days + 1)
-    ]
-    for (marketplace, sku), days in sorted(groups.items()):
-        orders_by_day = {day: values["ordered_qty"] for day, values in days.items()}
-        for day, values in sorted(days.items()):
+    for (marketplace, sku), sales_by_day in sorted(groups.items()):
+        for day, sale in sorted(sales_by_day.items()):
             key = {"date": day.isoformat(), "marketplace": marketplace, "sku": sku}
-            bought = values["bought_qty"]
-            revenue = bought * values["sale_price"]
-            profit = (
-                revenue - values["commission_rub"] - values["logistics_rub"]
-                - bought * values["cost_price"]
-            )
-            competitor_price = values["competitor_price"]
-            price_index = values["sale_price"] / competitor_price if competitor_price else None
-            metrics.append({
-                **key,
-                "revenue_rub": revenue,
-                "profit_per_buyout_rub": profit / bought if bought else None,
-                "price_index": price_index,
-            })
+            daily = _daily_metrics(sale)
+            metrics.append({**key, **daily})
 
-            if price_index is not None:
-                if price_index < thresholds.price_index_low:
-                    alerts.append({
-                        **key, "rule": "price_index_low", "value": price_index,
-                        "threshold": thresholds.price_index_low, "reference_value": None,
-                    })
-                elif price_index > thresholds.price_index_high:
-                    alerts.append({
-                        **key, "rule": "price_index_high", "value": price_index,
-                        "threshold": thresholds.price_index_high, "reference_value": None,
-                    })
-
-            previous_orders = [
-                orders_by_day.get(day - offset) for offset in baseline_offsets
-            ]
-            if any(orders is None for orders in previous_orders):
-                continue
-            baseline = mean(previous_orders)
-            if baseline <= 0:
-                continue
-            drop_pct = (baseline - values["ordered_qty"]) * 100 / baseline
-            if drop_pct >= thresholds.orders_drop_pct:
-                alerts.append({
-                    **key, "rule": "orders_drop", "value": drop_pct,
-                    "threshold": thresholds.orders_drop_pct, "reference_value": baseline,
-                })
-
+            price_alert = _price_alert(daily["price_index"], thresholds)
+            if price_alert is not None:
+                alerts.append({**key, **price_alert})
+            order_alert = _order_drop_alert(day, sales_by_day, thresholds)
+            if order_alert is not None:
+                alerts.append({**key, **order_alert})
     return metrics, alerts
 
 
-def main():
+def _parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("input_csv", type=Path, nargs="?", help="Normalized CSV, UTF-8")
-    parser.add_argument("--wb", type=Path, help="Original WB CSV")
-    parser.add_argument("--ozon", type=Path, help="Original Ozon CSV")
-    parser.add_argument("--catalog", type=Path, help="Original catalog and thresholds JSON")
-    parser.add_argument("--delimiter", default=",", help="Input CSV delimiter")
-    parser.add_argument("--output-dir", type=Path, default=Path("analyst1_results"))
-    parser.add_argument("--orders-drop-pct", type=float)
-    parser.add_argument("--order-baseline-days", type=int)
-    parser.add_argument("--price-index-low", type=float)
-    parser.add_argument("--price-index-high", type=float)
+    parser.add_argument("input_csv", type=Path, nargs="?", help="Готовая общая таблица CSV")
+    parser.add_argument("--input-dir", type=Path, help="Папка с тремя исходными файлами. По умолчанию Downloads")
+    parser.add_argument("--wb", type=Path, help="Путь к исходной выгрузке WB")
+    parser.add_argument("--ozon", type=Path, help="Путь к исходной выгрузке Ozon")
+    parser.add_argument("--catalog", type=Path, help="Путь к справочнику JSON")
+    parser.add_argument("--delimiter", default=",", help="Разделитель готовой общей таблицы")
+    parser.add_argument("--output-dir", type=Path, default=Path("analyst1_results"), help="Папка для двух отчётов")
+    parser.add_argument("--orders-drop-pct", type=float, help="Порог падения заказов в процентах")
+    parser.add_argument("--order-baseline-days", type=int, help="Длина окна сравнения в днях")
+    parser.add_argument("--price-index-low", type=float, help="Нижний порог индекса цен")
+    parser.add_argument("--price-index-high", type=float, help="Верхний порог индекса цен")
     args = parser.parse_args()
 
-    original_paths = (args.wb, args.ozon, args.catalog)
-    if args.input_csv is not None and not any(original_paths):
-        source_paths = (args.input_csv,)
-    elif args.input_csv is None and all(original_paths):
-        source_paths = original_paths
-    else:
-        parser.error("Provide either a normalized CSV or all of --wb, --ozon and --catalog")
+    explicit_paths = (args.wb, args.ozon, args.catalog)
+    if any(explicit_paths) and not all(explicit_paths):
+        parser.error("Укажи все три параметра: --wb, --ozon и --catalog")
+    if sum((bool(args.input_csv), bool(args.input_dir), all(explicit_paths))) > 1:
+        parser.error("Выбери один способ загрузки: общая таблица, папка или три пути к файлам")
+    return parser, args
 
+
+def _find_reports(folder: Path) -> tuple[Path, ...]:
+    reports = []
+    for pattern in REPORT_PATTERNS:
+        matches = [path for path in folder.glob(pattern) if path.is_file()]
+        if not matches:
+            raise ValueError(f"В папке {folder} нет файла {pattern}")
+        if len(matches) > 1:
+            raise ValueError(
+                f"В папке {folder} несколько файлов {pattern}. "
+                "Укажи нужные файлы через --wb, --ozon и --catalog."
+            )
+        reports.append(matches[0])
+    return tuple(reports)
+
+
+def _read_normalized_csv(path: Path, delimiter: str) -> list[dict]:
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source, delimiter=delimiter)
+        missing = set(KEY_FIELDS + NUMERIC_FIELDS).difference(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"В общей таблице нет столбцов {', '.join(sorted(missing))}")
+        return list(reader)
+
+
+def _load_input(args):
+    if args.input_csv is not None:
+        rows = _read_normalized_csv(args.input_csv, args.delimiter)
+        return rows, Thresholds(), (args.input_csv,)
+
+    source_paths = (args.wb, args.ozon, args.catalog)
+    if args.wb is None:
+        source_paths = _find_reports(args.input_dir or Path.home() / "Downloads")
+
+    wb_path, ozon_path, catalog_path = source_paths
+    with wb_path.open(encoding="utf-8-sig", newline="") as wb, \
+            ozon_path.open(encoding="utf-8-sig", newline="") as ozon, \
+            catalog_path.open(encoding="utf-8-sig") as catalog:
+        rows, catalog_defaults = load_marketplace_reports(wb, ozon, catalog)
+    return rows, Thresholds.from_catalog_defaults(catalog_defaults), source_paths
+
+
+def _write_reports(folder: Path, metrics, alerts, source_paths):
+    reports = (
+        (folder / "analyst1_metrics.csv", METRIC_FIELDS, metrics),
+        (folder / "analyst1_alerts.csv", ALERT_FIELDS, alerts),
+    )
+    sources = {path.resolve() for path in source_paths}
+    if any(path.resolve() in sources for path, _, _ in reports):
+        raise ValueError("Путь к отчёту совпадает с одним из исходных файлов")
+    folder.mkdir(parents=True, exist_ok=True)
+    for path, fields, records in reports:
+        with path.open("w", encoding="utf-8-sig", newline="") as target:
+            writer = csv.DictWriter(target, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(records)
+
+
+def main():
+    parser, args = _parse_args()
     try:
-        if args.input_csv is None:
-            with args.wb.open(encoding="utf-8-sig", newline="") as wb, \
-                    args.ozon.open(encoding="utf-8-sig", newline="") as ozon, \
-                    args.catalog.open(encoding="utf-8-sig") as catalog:
-                rows, catalog_defaults = load_marketplace_reports(wb, ozon, catalog)
-            defaults = Thresholds.from_catalog_defaults(catalog_defaults)
-        else:
-            with args.input_csv.open(encoding="utf-8-sig", newline="") as source:
-                reader = csv.DictReader(source, delimiter=args.delimiter)
-                missing = set(KEY_FIELDS + NUMERIC_FIELDS).difference(reader.fieldnames or [])
-                if missing:
-                    raise ValueError(f"Missing CSV columns: {', '.join(sorted(missing))}")
-                rows = list(reader)
-            defaults = Thresholds()
-        overrides = {}
-        for field in ("orders_drop_pct", "order_baseline_days", "price_index_low", "price_index_high"):
-            override = getattr(args, field)
-            overrides[field] = getattr(defaults, field) if override is None else override
-        metrics, alerts = analyze_sales(rows, Thresholds(**overrides))
-        outputs = (
-            ("analyst1_metrics.csv", METRIC_FIELDS, metrics),
-            ("analyst1_alerts.csv", ALERT_FIELDS, alerts),
-        )
-        resolved_sources = {path.resolve() for path in source_paths}
-        if any((args.output_dir / name).resolve() in resolved_sources for name, _, _ in outputs):
-            raise ValueError("Output file conflicts with input CSV")
-        args.output_dir.mkdir(parents=True, exist_ok=True)
-        for name, fields, records in outputs:
-            with (args.output_dir / name).open("w", encoding="utf-8-sig", newline="") as target:
-                writer = csv.DictWriter(target, fieldnames=fields)
-                writer.writeheader()
-                writer.writerows(records)
+        rows, defaults, source_paths = _load_input(args)
+        overrides = {
+            field: value
+            for field, value in vars(args).items()
+            if field in vars(defaults) and value is not None
+        }
+        metrics, alerts = analyze_sales(rows, replace(defaults, **overrides))
+        _write_reports(args.output_dir, metrics, alerts, source_paths)
     except (OSError, KeyError, ValueError, TypeError, csv.Error) as error:
-        parser.exit(2, f"Error: {error}\n")
-    print(f"{len(metrics)} daily rows, {len(alerts)} alerts -> {args.output_dir}")
+        parser.exit(2, f"Ошибка: {error}\n")
+    print(
+        f"Строк с метриками: {len(metrics)}. Срабатываний: {len(alerts)}. "
+        f"Отчёты: {args.output_dir.resolve()}"
+    )
 
 
 if __name__ == "__main__":
