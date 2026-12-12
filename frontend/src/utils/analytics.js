@@ -1,3 +1,9 @@
+function averageKnown(values, decimals) {
+  const known = values.filter(Number.isFinite);
+  if (!known.length) return null;
+  return Number((known.reduce((sum, value) => sum + value, 0) / known.length).toFixed(decimals));
+}
+
 /**
  * Модуль расчёта 5 ключевых метрик юнит-экономики и детекции аномалий.
  * Формулы строго соответствуют ТЗ кейса.
@@ -122,7 +128,6 @@ export function aggregateKpis(rows) {
   let totalOrders = 0;
   let totalBuyouts = 0;
   let totalReturns = 0;
-  let priceIndexSum = 0;
 
   // Для запаса в днях берём актуальное значение на последнюю дату периода для каждой пары (МП + SKU)
   const latestByPair = new Map();
@@ -133,7 +138,6 @@ export function aggregateKpis(rows) {
     totalOrders += r.orders;
     totalBuyouts += r.buyouts;
     totalReturns += r.returns;
-    priceIndexSum += r.priceIndex;
 
     const pairKey = `${r.marketplace}__${r.sku}`;
     const prev = latestByPair.get(pairKey);
@@ -143,10 +147,6 @@ export function aggregateKpis(rows) {
   });
 
   const latestRows = Array.from(latestByPair.values());
-  const avgStockDays =
-    latestRows.length > 0
-      ? latestRows.reduce((s, r) => s + r.stockDays, 0) / latestRows.length
-      : 0;
   const outOfStockCount = latestRows.filter((r) => r.stock <= 0).length;
 
   return {
@@ -157,8 +157,8 @@ export function aggregateKpis(rows) {
     avgUnitProfit: totalBuyouts > 0 ? Math.round(totalProfit / totalBuyouts) : 0,
     buyoutRate: totalOrders > 0 ? Number(((totalBuyouts / totalOrders) * 100).toFixed(1)) : 0,
     returnRate: totalOrders > 0 ? Number(((totalReturns / totalOrders) * 100).toFixed(1)) : 0,
-    avgStockDays: Number(avgStockDays.toFixed(1)),
-    avgPriceIndex: Number((priceIndexSum / rows.length).toFixed(2)),
+    avgStockDays: averageKnown(latestRows.map((row) => row.stockDays), 1),
+    avgPriceIndex: averageKnown(rows.map((row) => row.priceIndex), 2),
     outOfStockCount,
   };
 }
@@ -187,8 +187,7 @@ export function aggregateBySku(rows, groupMode = 'pair') {
         totalProfit: 0,
         commissionRub: 0,
         logisticsRub: 0,
-        priceIndexSum: 0,
-        daysCount: 0,
+        priceIndices: [],
         latestDate: r.date,
         latestStock: r.stock,
         latestStockDays: r.stockDays,
@@ -205,8 +204,7 @@ export function aggregateBySku(rows, groupMode = 'pair') {
     acc.totalProfit += r.totalProfit;
     acc.commissionRub += r.commissionRub;
     acc.logisticsRub += r.logisticsRub;
-    acc.priceIndexSum += r.priceIndex;
-    acc.daysCount += 1;
+    acc.priceIndices.push(r.priceIndex);
 
     const mpPrev = acc.latestByMp.get(r.marketplace);
     if (!mpPrev || r.date >= mpPrev.date) {
@@ -230,9 +228,7 @@ export function aggregateBySku(rows, groupMode = 'pair') {
     const currentStockDays =
       groupMode === 'pair'
         ? acc.latestStockDays
-        : mpEntries.length > 0
-          ? Number((mpEntries.reduce((s, item) => s + item.stockDays, 0) / mpEntries.length).toFixed(1))
-          : 0;
+        : averageKnown(mpEntries.map((row) => row.stockDays), 1);
 
     return {
       key: acc.key,
@@ -252,8 +248,8 @@ export function aggregateBySku(rows, groupMode = 'pair') {
       returnRate: acc.orders > 0 ? Number(((acc.returns / acc.orders) * 100).toFixed(1)) : 0,
       stock: currentStock,
       stockDays: currentStockDays,
-      priceIndex: acc.daysCount > 0 ? Number((acc.priceIndexSum / acc.daysCount).toFixed(2)) : 1,
-      latestPriceIndex: Number(acc.latestPriceIndex.toFixed(2)),
+      priceIndex: averageKnown(acc.priceIndices, 2),
+      latestPriceIndex: acc.latestPriceIndex === null ? null : Number(acc.latestPriceIndex.toFixed(2)),
     };
   });
 }
@@ -276,8 +272,7 @@ export function buildDailySeries(rows) {
         buyouts: 0,
         returns: 0,
         stock: 0,
-        priceIndexSum: 0,
-        count: 0,
+        priceIndices: [],
       });
     }
     const d = byDate.get(r.date);
@@ -288,8 +283,7 @@ export function buildDailySeries(rows) {
     d.buyouts += r.buyouts;
     d.returns += r.returns;
     d.stock += r.stock;
-    d.priceIndexSum += r.priceIndex;
-    d.count += 1;
+    d.priceIndices.push(r.priceIndex);
   });
 
   return Array.from(byDate.values())
@@ -301,7 +295,7 @@ export function buildDailySeries(rows) {
       revenueOzon: Math.round(d.revenueOzon),
       buyoutRate: d.orders > 0 ? Number(((d.buyouts / d.orders) * 100).toFixed(1)) : 0,
       returnRate: d.orders > 0 ? Number(((d.returns / d.orders) * 100).toFixed(1)) : 0,
-      priceIndex: d.count > 0 ? Number((d.priceIndexSum / d.count).toFixed(3)) : 1,
+      priceIndex: averageKnown(d.priceIndices, 3),
     }));
 }
 
@@ -310,7 +304,7 @@ export function buildDailySeries(rows) {
  * Выявляет:
  *  1. Ценовые отклонения (индекс цен > max или < min)
  *  2. Падение заказов (>= sales_drop_pct относительно 7-дневного базового уровня)
- *  3. Всплеск возвратов (доля возвратов >= max_return_rate_pct)
+ *  3. Всплеск возвратов (доля возвратов > max_return_rate_pct)
  *  4. Дефицит / обнуление остатков (stock === 0 -> critical, stockDays < min_stock_days -> warning)
  */
 export function detectAnomalies(rows, thresholds) {
@@ -333,7 +327,7 @@ export function detectAnomalies(rows, thresholds) {
         rawValue: r.priceIndex,
         details: `Наша цена ${r.sellerPrice} ₽ vs рынок ${r.competitorPrice} ₽`,
       });
-    } else if (r.priceIndex < thresholds.price_index_min) {
+    } else if (r.priceIndex !== null && r.priceIndex < thresholds.price_index_min) {
       anomalies.push({
         id: `${r.date}-${r.marketplace}-${r.sku}-price-low`,
         date: r.date,
@@ -351,7 +345,7 @@ export function detectAnomalies(rows, thresholds) {
     }
 
     // 2. Резкое падение заказов
-    if (r.prevAvgOrders7d !== null && r.prevAvgOrders7d >= 6 && r.salesDropPct >= thresholds.sales_drop_pct) {
+    if (r.prevAvgOrders7d > 0 && r.salesDropPct >= thresholds.sales_drop_pct) {
       anomalies.push({
         id: `${r.date}-${r.marketplace}-${r.sku}-sales-drop`,
         date: r.date,
@@ -364,12 +358,12 @@ export function detectAnomalies(rows, thresholds) {
         valueFormatted: `-${r.salesDropPct.toFixed(1)}%`,
         thresholdFormatted: `-${thresholds.sales_drop_pct}%`,
         rawValue: r.salesDropPct,
-        details: `Заказов: ${r.orders} шт (среднее за 7 дн: ${r.prevAvgOrders7d} шт)`,
+        details: `Заказов: ${r.orders} шт (среднее за 7 дн: ${r.prevAvgOrders7d.toFixed(1)} шт)`,
       });
     }
 
     // 3. Всплеск возвратов
-    if (r.orders >= 5 && r.returnRate >= thresholds.max_return_rate_pct) {
+    if (r.returnRate !== null && r.returnRate > thresholds.max_return_rate_pct) {
       anomalies.push({
         id: `${r.date}-${r.marketplace}-${r.sku}-returns`,
         date: r.date,
@@ -382,7 +376,7 @@ export function detectAnomalies(rows, thresholds) {
         valueFormatted: `${r.returnRate.toFixed(1)}%`,
         thresholdFormatted: `≤ ${thresholds.max_return_rate_pct}%`,
         rawValue: r.returnRate,
-        details: `Возвратов: ${r.returns} из ${r.orders} заказов (выкуп ${r.buyoutRate}%)`,
+        details: `Возвратов: ${r.returns} из ${r.orders} заказов (выкуп ${r.buyoutRate.toFixed(1)}%)`,
       });
     }
 
@@ -402,7 +396,7 @@ export function detectAnomalies(rows, thresholds) {
         rawValue: 0,
         details: 'Товар закончился на складе, продажи остановлены',
       });
-    } else if (r.stockDays < thresholds.min_stock_days) {
+    } else if (r.stockDays !== null && r.stockDays < thresholds.min_stock_days) {
       anomalies.push({
         id: `${r.date}-${r.marketplace}-${r.sku}-low-stock`,
         date: r.date,
@@ -415,7 +409,7 @@ export function detectAnomalies(rows, thresholds) {
         valueFormatted: `${r.stockDays.toFixed(1)} дн`,
         thresholdFormatted: `≥ ${thresholds.min_stock_days} дн`,
         rawValue: r.stockDays,
-        details: `Остаток: ${r.stock} шт (выкупы 7д: ${r.avgBuyouts7d} шт/дн)`,
+        details: `Остаток: ${r.stock} шт (выкупы 7д: ${r.avgBuyouts7d.toFixed(1)} шт/дн)`,
       });
     }
   });

@@ -112,10 +112,10 @@ export default function SkuTable({
             ) : (
               sortedRows.map((r) => {
                 const badReturn = r.returnRate >= thresholds.max_return_rate_pct;
-                const badStock = r.stock === 0 || r.stockDays < thresholds.min_stock_days;
+                const badStock = r.stock === 0 || (r.stockDays !== null && r.stockDays < thresholds.min_stock_days);
                 const badPrice =
                   r.priceIndex > thresholds.price_index_max ||
-                  r.priceIndex < thresholds.price_index_min;
+                  (r.priceIndex !== null && r.priceIndex < thresholds.price_index_min);
 
                 return (
                   <tr
@@ -150,11 +150,11 @@ export default function SkuTable({
                       <span className="cell-sub block">возвр. {r.returnRate}%</span>
                     </td>
                     <td className={`mono ${r.stock === 0 ? 'text-bad bold' : badStock ? 'text-warn' : ''}`}>
-                      {r.stock === 0 ? '0 дн (OOS)' : `${r.stockDays} дн`}
+                      {r.stockDays === null ? '—' : `${r.stockDays.toFixed(1)} дн`}
                       <span className="cell-sub block">ост. {r.stock} шт</span>
                     </td>
                     <td className={`mono ${badPrice ? 'text-bad bold' : ''}`}>
-                      {r.priceIndex.toFixed(2)}
+                      {r.priceIndex?.toFixed(2) ?? '—'}
                     </td>
                   </tr>
                 );

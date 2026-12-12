@@ -38,7 +38,7 @@ export default function KpiCards({ kpis, thresholds }) {
     },
     {
       label: 'Запас на складе',
-      value: `${kpis.avgStockDays} дн`,
+      value: kpis.avgStockDays === null ? '—' : `${kpis.avgStockDays} дн`,
       sub:
         kpis.outOfStockCount > 0
           ? `Внимание: ${kpis.outOfStockCount} поз. с нулевым остатком`
@@ -47,19 +47,19 @@ export default function KpiCards({ kpis, thresholds }) {
       status:
         kpis.outOfStockCount > 0
           ? 'bad'
-          : kpis.avgStockDays < thresholds.min_stock_days
+          : kpis.avgStockDays !== null && kpis.avgStockDays < thresholds.min_stock_days
             ? 'warn'
             : 'good',
       formula: 'Текущий_остаток / Среднесуточные_выкупы_за_7_дней',
     },
     {
       label: 'Индекс цен',
-      value: kpis.avgPriceIndex.toFixed(2),
+      value: kpis.avgPriceIndex?.toFixed(2) ?? '—',
       sub: `Коридор: ${thresholds.price_index_min} – ${thresholds.price_index_max}`,
       icon: Scale,
       status:
         kpis.avgPriceIndex > thresholds.price_index_max ||
-        kpis.avgPriceIndex < thresholds.price_index_min
+        (kpis.avgPriceIndex !== null && kpis.avgPriceIndex < thresholds.price_index_min)
           ? 'bad'
           : 'good',
       formula: 'Цена_селлера / Цена_конкурента',

@@ -281,7 +281,7 @@ export default function Sidebar({
 
           <label className="threshold-item">
             <div className="threshold-head">
-              <span>Макс. возвраты ≥</span>
+              <span>Возвраты &gt;</span>
               <strong className="mono">{thresholds.max_return_rate_pct}%</strong>
             </div>
             <input

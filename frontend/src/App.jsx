@@ -12,10 +12,8 @@ import wbCsvRawDefault from './data/wb_sales_export.csv?raw';
 import ozonCsvRawDefault from './data/ozon_sales_export.csv?raw';
 import catalogDefault from './data/catalog_and_thresholds.json';
 
-import { loadInitialDataset } from './services/api';
-import { runEtlPipeline } from './utils/etl';
+import { loadInitialDataset, processDataset } from './services/api';
 import {
-  enrichDailyMetrics,
   filterRows,
   aggregateKpis,
   aggregateBySku,
@@ -23,6 +21,13 @@ import {
   detectAnomalies,
 } from './utils/analytics';
 import { exportDashboardToExcel } from './utils/exportExcel';
+
+function fullPeriod({ rows, catalog }) {
+  return {
+    startDate: rows[0]?.date || catalog.period.start,
+    endDate: rows.at(-1)?.date || catalog.period.end,
+  };
+}
 
 export default function App() {
   const [theme, setTheme] = useState('dark');
@@ -58,25 +63,32 @@ export default function App() {
     }, 3200);
   };
 
-  // Применяем тему на корневом элементе
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  // Первичная загрузка встроенных реальных данных (или с backend API)
   useEffect(() => {
-    loadInitialDataset()
+    loadInitialDataset({
+      wbCsv: wbCsvRawDefault,
+      ozonCsv: ozonCsvRawDefault,
+      catalog: catalogDefault,
+    })
       .then((res) => {
         setCatalog(res.catalog);
         setAllRows(res.rows);
         setEtlReport(res.etlReport);
+        setThresholds({ ...res.catalog.default_thresholds });
+        if (res.rawSources) setRawSources(res.rawSources);
+        setFilters((prev) => ({
+          ...prev,
+          ...fullPeriod(res),
+        }));
       })
       .catch((err) => {
         addToast(err.message || 'Ошибка инициализации данных', 'warning');
       });
   }, []);
 
-  // Границы дат в загруженном датасете
   const dateBounds = useMemo(() => {
     if (!allRows.length) {
       return { min: catalog.period.start, max: catalog.period.end };
@@ -85,13 +97,11 @@ export default function App() {
     return { min: dates[0], max: dates[dates.length - 1] };
   }, [allRows, catalog]);
 
-  // Отфильтрованные строки
   const filteredRows = useMemo(
     () => filterRows(allRows, filters),
     [allRows, filters]
   );
 
-  // KPI, временной ряд, сводная таблица SKU и список аномалий
   const kpis = useMemo(() => aggregateKpis(filteredRows), [filteredRows]);
   const dailySeries = useMemo(() => buildDailySeries(filteredRows), [filteredRows]);
   const skuSummary = useMemo(
@@ -103,7 +113,6 @@ export default function App() {
     [filteredRows, thresholds]
   );
 
-  // Загрузка новых CSV / JSON в браузере
   const handleProcessFiles = async ({ wbFile, ozonFile, catalogFile }) => {
     const nextWb = wbFile ? await wbFile.text() : rawSources.wbCsv;
     const nextOzon = ozonFile ? await ozonFile.text() : rawSources.ozonCsv;
@@ -111,17 +120,22 @@ export default function App() {
       ? JSON.parse(await catalogFile.text())
       : catalog;
 
-    const { unifiedRows, etlReport: nextReport } = runEtlPipeline(
-      nextWb,
-      nextOzon,
-      nextCatalog
-    );
-    const enriched = enrichDailyMetrics(unifiedRows);
+    const dataset = await processDataset({
+      wbCsv: nextWb,
+      ozonCsv: nextOzon,
+      catalog: nextCatalog,
+    });
+    const nextReport = dataset.etlReport;
 
     setRawSources({ wbCsv: nextWb, ozonCsv: nextOzon });
-    setCatalog(nextCatalog);
-    setAllRows(enriched);
+    setCatalog(dataset.catalog);
+    setAllRows(dataset.rows);
     setEtlReport(nextReport);
+    setFilters({
+      ...fullPeriod(dataset),
+      marketplace: 'all',
+      selectedSkus: [],
+    });
 
     if (nextCatalog.default_thresholds) {
       setThresholds({ ...nextCatalog.default_thresholds });
@@ -133,7 +147,6 @@ export default function App() {
     );
   };
 
-  // Экспорт в Excel с учётом текущих фильтров
   const handleExportExcel = () => {
     const fileName = exportDashboardToExcel({
       skuSummary,

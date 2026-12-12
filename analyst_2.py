@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
-from analyst1 import load_reports_from_paths
+from marketplace_reports import load_reports_from_paths
 
 
 def find_file(folder, stem, extension):
@@ -15,6 +15,14 @@ def find_file(folder, stem, extension):
     if exact.is_file():
         return exact
     return next(folder.glob(f"{stem} (*){extension}"))
+
+
+def average_weekly_buyouts(daily_sales, day):
+    # Отчётный день входит в окно. Для пропущенного дня среднее не считаем.
+    week = [day - timedelta(days=offset) for offset in range(7)]
+    if not all(date_in_week in daily_sales for date_in_week in week):
+        return None
+    return sum(daily_sales[date_in_week]["bought_qty"] for date_in_week in week) / 7
 
 
 def calculate_metrics(rows, thresholds):
@@ -34,11 +42,7 @@ def calculate_metrics(rows, thresholds):
             buyout_rate = 100 * buyouts / orders if orders else None
             return_rate = 100 * returns / orders if orders else None
 
-            # Берём отчётный день и шесть предыдущих календарных дней.
-            week = [day - timedelta(days=offset) for offset in range(7)]
-            average_buyouts = None
-            if all(week_day in daily_sales for week_day in week):
-                average_buyouts = sum(daily_sales[week_day]["bought_qty"] for week_day in week) / 7
+            average_buyouts = average_weekly_buyouts(daily_sales, day)
 
             alerts = []
             if return_rate is not None and return_rate > thresholds["max_return_rate_pct"]:

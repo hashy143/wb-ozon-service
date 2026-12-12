@@ -62,7 +62,7 @@ export default function UploadModal({ isOpen, onClose, etlReport, onProcessFiles
               </div>
               <div>
                 <span>Очищено пробелов в артикулах:</span>
-                <strong className="mono">{etlReport.trimmedSpacesCount}</strong>
+                <strong className="mono">{etlReport.trimmedSpacesCount ?? '—'}</strong>
               </div>
               <div>
                 <span>Несопоставленных SKU:</span>

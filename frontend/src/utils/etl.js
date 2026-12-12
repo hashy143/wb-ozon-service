@@ -46,132 +46,96 @@ function toNum(val) {
   return Number.isFinite(n) ? n : 0;
 }
 
-/**
- * Основной ETL-пайплайн:
- * 1. Очищает лишние пробелы в артикулах
- * 2. Приводит даты и колонки к единой схеме
- * 3. Переводит комиссию WB из процентов в рубли (от выручки)
- * 4. Маппит артикулы на общий SKU и добавляет себестоимость из справочника
- * 5. Возвращает объединённый массив + отчёт контроля целостности (etlReport)
- */
+const WB = {
+  marketplace: 'Wildberries', prefix: 'WB', catalogId: 'wb_id', delimiter: ';',
+  date: 'Дата', article: 'Артикул_WB', title: 'Наименование',
+  sellerPrice: 'Цена_со_скидкой_руб', competitorPrice: 'Цена_конкурента_руб',
+  orders: 'Заказано_шт', buyouts: 'Выкуплено_шт', returns: 'Возвраты_шт',
+  stock: 'Остаток_склад_шт', commission: 'Комиссия_МП_проц',
+  logistics: 'Логистика_итого_руб',
+  parseDate: normalizeWbDate,
+};
+
+const OZON = {
+  marketplace: 'Ozon', prefix: 'Ozon', catalogId: 'ozon_id', delimiter: ',',
+  date: 'report_date', article: 'ozon_sku', title: 'product_name',
+  sellerPrice: 'seller_price', competitorPrice: 'market_benchmark_price',
+  orders: 'orders_cnt', buyouts: 'delivered_cnt', returns: 'returned_cnt',
+  stock: 'stock_balance', commission: 'commission_rub', logistics: 'logistics_rub',
+  parseDate: (value) => String(value || '').trim(),
+};
+
+function normalizeRow(row, columns, product, article) {
+  const sellerPrice = toNum(row[columns.sellerPrice]);
+  const buyouts = toNum(row[columns.buyouts]);
+  const revenue = buyouts * sellerPrice;
+  const commission = toNum(row[columns.commission]);
+
+  let commissionRub = commission;
+  let commissionPct = revenue > 0 ? Number((commission / revenue * 100).toFixed(1)) : 0;
+  if (columns === WB) {
+    commissionRub = Number((revenue * (commission / 100)).toFixed(2));
+    commissionPct = commission;
+  }
+
+  return {
+    date: columns.parseDate(row[columns.date]),
+    marketplace: columns.marketplace,
+    sku: product.sku,
+    article,
+    title: product.title || String(row[columns.title] || '').trim(),
+    category: product.category || 'Без категории',
+    costPrice: toNum(product.cost_price),
+    basePrice: toNum(product.base_price),
+    sellerPrice,
+    competitorPrice: toNum(row[columns.competitorPrice]),
+    orders: toNum(row[columns.orders]),
+    buyouts,
+    returns: toNum(row[columns.returns]),
+    stock: toNum(row[columns.stock]),
+    commissionRub,
+    commissionPct,
+    logisticsRub: toNum(row[columns.logistics]),
+  };
+}
+
 export function runEtlPipeline(wbCsvText, ozonCsvText, catalog) {
   const products = catalog?.products || [];
-  const wbToProduct = new Map(products.map((p) => [p.wb_id.trim(), p]));
-  const ozonToProduct = new Map(products.map((p) => [p.ozon_id.trim(), p]));
-
-  const wbRaw = parseCsv(wbCsvText, ';');
-  const ozonRaw = parseCsv(ozonCsvText, ',');
-
-  let trimmedSpacesCount = 0;
-  const unmatchedArticles = new Set();
   const unifiedRows = [];
+  const unmatchedArticles = new Set();
+  const wbRows = parseCsv(wbCsvText, WB.delimiter);
+  const ozonRows = parseCsv(ozonCsvText, OZON.delimiter);
+  let trimmedSpacesCount = 0;
 
-  // Обработка Wildberries
-  wbRaw.forEach((row) => {
-    const rawArticle = String(row['Артикул_WB'] || '');
-    const cleanArticle = rawArticle.trim();
-    if (rawArticle !== cleanArticle) {
-      trimmedSpacesCount += 1;
+  for (const [columns, rows] of [[WB, wbRows], [OZON, ozonRows]]) {
+    const productsByArticle = new Map(
+      products.map((product) => [product[columns.catalogId].trim(), product]),
+    );
+    for (const row of rows) {
+      const rawArticle = String(row[columns.article] || '');
+      const article = rawArticle.trim();
+      if (article !== rawArticle) trimmedSpacesCount += 1;
+
+      const product = productsByArticle.get(article);
+      if (!product) {
+        unmatchedArticles.add(`${columns.prefix}:${article}`);
+        continue;
+      }
+      unifiedRows.push(normalizeRow(row, columns, product, article));
     }
+  }
 
-    const product = wbToProduct.get(cleanArticle);
-    if (!product) {
-      unmatchedArticles.add(`WB:${cleanArticle}`);
-      return;
-    }
-
-    const sellerPrice = toNum(row['Цена_со_скидкой_руб']);
-    const competitorPrice = toNum(row['Цена_конкурента_руб']);
-    const orders = toNum(row['Заказано_шт']);
-    const buyouts = toNum(row['Выкуплено_шт']);
-    const returns = toNum(row['Возвраты_шт']);
-    const stock = toNum(row['Остаток_склад_шт']);
-    const commissionPct = toNum(row['Комиссия_МП_проц']);
-    const logisticsRub = toNum(row['Логистика_итого_руб']);
-
-    // Выручка и перевод комиссии WB из % в рубли
-    const revenue = buyouts * sellerPrice;
-    const commissionRub = Number((revenue * (commissionPct / 100)).toFixed(2));
-
-    unifiedRows.push({
-      date: normalizeWbDate(row['Дата']),
-      marketplace: 'Wildberries',
-      sku: product.sku,
-      article: cleanArticle,
-      title: product.title || String(row['Наименование'] || '').trim(),
-      category: product.category || 'Без категории',
-      costPrice: toNum(product.cost_price),
-      basePrice: toNum(product.base_price),
-      sellerPrice,
-      competitorPrice,
-      orders,
-      buyouts,
-      returns,
-      stock,
-      commissionRub,
-      commissionPct,
-      logisticsRub,
-    });
-  });
-
-  // Обработка Ozon
-  ozonRaw.forEach((row) => {
-    const rawArticle = String(row['ozon_sku'] || '');
-    const cleanArticle = rawArticle.trim();
-    if (rawArticle !== cleanArticle) {
-      trimmedSpacesCount += 1;
-    }
-
-    const product = ozonToProduct.get(cleanArticle);
-    if (!product) {
-      unmatchedArticles.add(`Ozon:${cleanArticle}`);
-      return;
-    }
-
-    const sellerPrice = toNum(row['seller_price']);
-    const competitorPrice = toNum(row['market_benchmark_price']);
-    const orders = toNum(row['orders_cnt']);
-    const buyouts = toNum(row['delivered_cnt']);
-    const returns = toNum(row['returned_cnt']);
-    const stock = toNum(row['stock_balance']);
-    const commissionRub = toNum(row['commission_rub']);
-    const logisticsRub = toNum(row['logistics_rub']);
-    const revenue = buyouts * sellerPrice;
-
-    unifiedRows.push({
-      date: String(row['report_date'] || '').trim(),
-      marketplace: 'Ozon',
-      sku: product.sku,
-      article: cleanArticle,
-      title: product.title || String(row['product_name'] || '').trim(),
-      category: product.category || 'Без категории',
-      costPrice: toNum(product.cost_price),
-      basePrice: toNum(product.base_price),
-      sellerPrice,
-      competitorPrice,
-      orders,
-      buyouts,
-      returns,
-      stock,
-      commissionRub,
-      commissionPct: revenue > 0 ? Number(((commissionRub / revenue) * 100).toFixed(1)) : 0,
-      logisticsRub,
-    });
-  });
-
-  const expectedRows = wbRaw.length + ozonRaw.length;
-  const lostRows = expectedRows - unifiedRows.length;
-
+  const totalInputRows = wbRows.length + ozonRows.length;
+  const lostRows = totalInputRows - unifiedRows.length;
   const etlReport = {
-    wbRowsCount: wbRaw.length,
-    ozonRowsCount: ozonRaw.length,
-    totalInputRows: expectedRows,
+    wbRowsCount: wbRows.length,
+    ozonRowsCount: ozonRows.length,
+    totalInputRows,
     totalOutputRows: unifiedRows.length,
     lostRows,
     trimmedSpacesCount,
     unmatchedArticles: Array.from(unmatchedArticles),
     isHealthy: lostRows === 0 && unmatchedArticles.size === 0,
   };
-
   return { unifiedRows, etlReport };
 }
