@@ -1,5 +1,3 @@
 __pycache__/
 .venv/
 marketplace_result.csv
-frontend/node_modules/
-frontend/dist/

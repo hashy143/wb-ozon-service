@@ -10,7 +10,6 @@ from streamlit.testing.v1 import AppTest
 
 from analyst_2 import average_weekly_buyouts, calculate_metrics
 from filter import ROOT, marketplace_csv, normalize_sources, read_sources
-from server import build_dataset
 from streamlit_app import DEMO_CASES, calculate_dashboard, display_frame, excel_report, summarize
 
 
@@ -73,12 +72,6 @@ class ProjectTests(unittest.TestCase):
         csv_export = marketplace_csv([unsafe_title]).decode("utf-8-sig")
         record = next(csv.DictReader(StringIO(csv_export)))
         self.assertEqual(record["product_name"], "' =1+1")
-
-    def test_legacy_api_uses_same_input_and_metrics(self):
-        texts = (data.decode("utf-8-sig") for data in self.sources[:2])
-        response = build_dataset(*texts, self.catalog)
-        self.assertEqual(len(response["rows"]), 480)
-        self.assertEqual(sum(row["revenue"] for row in response["rows"]), 11_345_011)
 
     def test_streamlit_demo_cases(self):
         app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=20).run()
