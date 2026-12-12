@@ -1,17 +1,3 @@
-"""Sales and price analysis for WB and Ozon reports (Python 3.9+).
-
-Use load_marketplace_reports to normalize the two original CSVs with the
-catalog JSON. It also exposes the original thresholds for the whole team.
-Call analyze_sales with an iterable of dictionaries, one per date,
-marketplace and SKU. Dates must be ISO strings or date/datetime objects.
-All prices are per unit, and commission_rub and logistics_rub are totals
-for the row. Input rows can also contain fields used by other analysts.
-
-The function returns (daily_metrics, alerts). Both are lists of dictionaries
-with date, marketplace and sku keys. Merge metrics by those keys and append
-alerts to the other analyst's alert list. Output dates are ISO strings.
-"""
-
 import argparse
 import csv
 import json
@@ -60,7 +46,6 @@ OZON_COLUMNS = {
 
 @dataclass(frozen=True)
 class Thresholds:
-    """Defaults for normalized input without a catalog."""
 
     orders_drop_pct: float = 30.0
     order_baseline_days: int = 7
@@ -69,7 +54,6 @@ class Thresholds:
 
     @classmethod
     def from_catalog_defaults(cls, defaults: Mapping) -> "Thresholds":
-        """Map the catalog keys used by the sales and price rules."""
         return cls(
             orders_drop_pct=float(defaults["sales_drop_pct"]),
             price_index_low=float(defaults["price_index_min"]),
@@ -119,24 +103,24 @@ def _read_marketplace(
             row = {field: raw[column] for field, column in columns.items()}
             if None in raw or any(value is None for value in row.values()):
                 raise ValueError("unexpected number of fields")
-            source_sku = row.pop("source_sku").strip()
+            source_sku = "".join(row.pop("source_sku").split())
             if source_sku not in products:
                 raise ValueError(f"SKU {source_sku!r} is missing from the catalog")
             product = products[source_sku]
-            row["date"] = (
-                datetime.strptime(row["date"], "%d.%m.%Y").date() if is_wb
-                else date.fromisoformat(row["date"])
-            ).isoformat()
+            date_text = row["date"].strip()
+            day = datetime.strptime(date_text, "%d.%m.%Y").date() if is_wb else date.fromisoformat(date_text)
+            row["date"] = day.isoformat()
             row["marketplace"] = marketplace
             row["sku"] = product["sku"].strip()
             row["cost_price"] = product["cost_price"]
-            commission = row.pop("commission")
-            if is_wb:
-                revenue = _read_number(row, "bought_qty") * _read_number(row, "sale_price")
-                commission = revenue * float(commission) / 100
-            row["commission_rub"] = commission
+            row["commission_rub"] = row.pop("commission")
             for field in NUMERIC_FIELDS:
                 row[field] = _read_number(row, field)
+            if is_wb:
+                revenue = row["bought_qty"] * row["sale_price"]
+                row["commission_rub"] = revenue * row["commission_rub"] / 100
+                if not math.isfinite(row["commission_rub"]):
+                    raise ValueError("commission_rub must be finite")
             row["returned_qty"] = int(row["returned_qty"])
             row["stock_qty"] = int(row["stock_qty"])
         except (KeyError, TypeError, ValueError) as error:
@@ -163,7 +147,7 @@ def load_marketplace_reports(
     ):
         by_id = {}
         for product in products:
-            source_id = product[id_field].strip()
+            source_id = "".join(product[id_field].split())
             if not source_id or source_id in by_id:
                 raise ValueError(f"Invalid or duplicate catalog {id_field}: {source_id!r}")
             by_id[source_id] = product
@@ -171,16 +155,20 @@ def load_marketplace_reports(
     return rows, defaults
 
 
+def load_reports_from_paths(
+    wb_path: Path, ozon_path: Path, catalog_path: Path,
+) -> tuple[list[dict], dict]:
+    with wb_path.open(encoding="utf-8-sig", newline="") as wb, \
+            ozon_path.open(encoding="utf-8-sig", newline="") as ozon, \
+            catalog_path.open(encoding="utf-8-sig") as catalog:
+        return load_marketplace_reports(wb, ozon, catalog)
+
+
 def analyze_sales(
     rows: Iterable[Mapping],
     thresholds: Thresholds = Thresholds(),
 ) -> tuple[list[dict], list[dict]]:
-    """Compute daily metrics and detect order drops and price deviations.
 
-    The order baseline uses the preceding complete window of calendar days
-    for the same marketplace and SKU. Missing days or a zero baseline
-    suppress the order-drop rule. A zero-order day still counts as a day.
-    """
     groups = {}
     for row_number, row in enumerate(rows, start=1):
         try:
@@ -277,10 +265,7 @@ def main():
 
     try:
         if args.input_csv is None:
-            with args.wb.open(encoding="utf-8-sig", newline="") as wb, \
-                    args.ozon.open(encoding="utf-8-sig", newline="") as ozon, \
-                    args.catalog.open(encoding="utf-8-sig") as catalog:
-                rows, catalog_defaults = load_marketplace_reports(wb, ozon, catalog)
+            rows, catalog_defaults = load_reports_from_paths(args.wb, args.ozon, args.catalog)
             defaults = Thresholds.from_catalog_defaults(catalog_defaults)
         else:
             with args.input_csv.open(encoding="utf-8-sig", newline="") as source:
